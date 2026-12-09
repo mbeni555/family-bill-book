@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="color-scheme" content="light dark" />
+  <meta name="theme-color" content="#1f6f5c" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="Bill Book" />
+  <meta name="description" content="Family bill tracker. Sign in with Google." />
+  <title>Family Bill Book</title>
+  <link rel="stylesheet" href="styles.css" />
+  <script src="https://accounts.google.com/gsi/client" async defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">Bill Book</div>
+    <select id="year-select" aria-label="Bill book year" hidden></select>
+  </header>
+
+  <main id="view" class="view" aria-live="polite">
+    <p class="muted center">Loading…</p>
+  </main>
+
+  <nav id="tabbar" class="tabbar" aria-label="Sections" hidden>
+    <button data-tab="home" class="active">
+      <span class="ico" aria-hidden="true">🏠</span><span>Home</span>
+    </button>
+    <button data-tab="bills">
+      <span class="ico" aria-hidden="true">🧾</span><span>Bills</span>
+    </button>
+    <button data-tab="income">
+      <span class="ico" aria-hidden="true">💵</span><span>Income</span>
+    </button>
+    <button data-tab="year">
+      <span class="ico" aria-hidden="true">📅</span><span>Year</span>
+    </button>
+    <button data-tab="account">
+      <span class="ico" aria-hidden="true">👤</span><span>Account</span>
+    </button>
+  </nav>
+
+  <dialog id="dlg" class="sheet">
+    <div id="dlg-body"></div>
+  </dialog>
+
+  <div id="toast" class="toast" role="status" hidden></div>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>

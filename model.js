@@ -1,0 +1,268 @@
+// Pure logic for the Family Bill Book: parsing sheet rows, the monthly
+// roll-forward rules, totals, and pay dates. No network calls live here.
+
+export const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+export const STATUS = {
+  NONE: '–',
+  PENDING: '⏳ Pending',
+  PAID: '✓ Paid',
+  PAID_OFF: '★ PaidOff',
+  AUTOPAY: '⟳ AutoPay',
+};
+export const STATUS_LIST = [STATUS.NONE, STATUS.PENDING, STATUS.PAID, STATUS.PAID_OFF, STATUS.AUTOPAY];
+export const DONE_STATUSES = [STATUS.PAID, STATUS.PAID_OFF, STATUS.AUTOPAY];
+
+export const CATEGORIES = [
+  'Housing', 'Utilities', 'Insurance/Auto', 'Credit Cards', 'Loans', 'Family', 'Subscriptions', 'Giving', 'Other',
+];
+export const ACTIVE_VALUES = ['Yes', 'No', 'AutoPay'];
+export const APP_TAB = 'App';
+
+// ---------- small helpers ----------
+
+export function text(v) {
+  return v == null ? '' : String(v).trim();
+}
+
+export function num(v) {
+  if (typeof v === 'number') return Number.isFinite(v) ? v : null;
+  if (typeof v === 'string' && v.trim() !== '') {
+    const n = Number(v.replace(/[$,\s]/g, ''));
+    return Number.isFinite(n) ? n : null;
+  }
+  return null;
+}
+
+export function round2(n) {
+  return Math.round(n * 100) / 100;
+}
+
+export function parseMonthTitle(title) {
+  const match = /^([A-Za-z]{3})\s(\d{4})$/.exec(String(title).trim());
+  if (!match) return null;
+  const month = MONTHS.findIndex((x) => x.toLowerCase() === match[1].toLowerCase());
+  if (month < 0) return null;
+  return { month, year: Number(match[2]) };
+}
+
+export function monthTitle(year, month) {
+  return `${MONTHS[month]} ${year}`;
+}
+
+// Tolerant status matching, so "Paid" and "✓ Paid" both count as paid.
+export function normalizeStatus(value) {
+  const t = text(value).toLowerCase();
+  if (t.includes('pending')) return STATUS.PENDING;
+  if (/paid\s*off|pay\s*off/.test(t)) return STATUS.PAID_OFF;
+  if (t.includes('autopay')) return STATUS.AUTOPAY;
+  if (t.includes('paid')) return STATUS.PAID;
+  return STATUS.NONE;
+}
+
+export function parseHyperlink(formula) {
+  const f = text(formula);
+  const match = /HYPERLINK\(\s*"([^"]+)"/i.exec(f);
+  if (match) return match[1];
+  if (/^https?:\/\//i.test(f)) return f;
+  return '';
+}
+
+export function hyperlinkFormula(url) {
+  if (!url) return '';
+  const safeUrl = url.replace(/"/g, '%22');
+  const label = url.replace(/^https?:\/\/(www\.)?/i, '').split('/')[0];
+  return `=HYPERLINK("${safeUrl}","${label.replace(/"/g, '')}")`;
+}
+
+// True when a note looks like it contains a username or password.
+export function looksLikeLogin(note) {
+  return /password|passwd|\bpw\b|pass:|login:|\S+@\S+\s*\/\s*\S+/i.test(String(note || ''));
+}
+
+// ---------- Google Sheets serial dates (day 0 = Dec 30, 1899) ----------
+
+export function serialToDate(serial) {
+  return new Date(Date.UTC(1899, 11, 30) + Math.round(serial) * 86400000);
+}
+
+export function dateToSerial(year, month, day) {
+  return Math.round((Date.UTC(year, month, day) - Date.UTC(1899, 11, 30)) / 86400000);
+}
+
+export function todaySerial() {
+  const d = new Date();
+  return dateToSerial(d.getFullYear(), d.getMonth(), d.getDate());
+}
+
+export function fmtDate(serial) {
+  return serialToDate(serial).toLocaleDateString('en-US', {
+    weekday: 'short', month: 'short', day: 'numeric', timeZone: 'UTC',
+  });
+}
+
+function fmtMonthDay(serial) {
+  const d = serialToDate(serial);
+  return `${MONTHS[d.getUTCMonth()]} ${String(d.getUTCDate()).padStart(2, '0')}`;
+}
+
+// ---------- parsing ----------
+
+// rows: values of 'Setup'!B1:I200 (row 1 is rows[0]).
+export function parseSetup(rows = []) {
+  const headerIdx = rows.findIndex((r) => text((r || [])[0]) === 'Bill');
+  if (headerIdx < 0) return { headerRow: null, lastRow: null, bills: [] };
+  const bills = [];
+  let lastRow = headerIdx + 1;
+  for (let i = headerIdx + 1; i < rows.length; i++) {
+    const r = rows[i] || [];
+    const bill = text(r[0]);
+    if (!bill) continue;
+    const active = text(r[6]);
+    if (!ACTIVE_VALUES.includes(active)) break; // we have walked past the bill list
+    bills.push({
+      row: i + 1,
+      bill,
+      category: text(r[1]),
+      dueDay: num(r[2]),
+      defaultAmount: num(r[3]) ?? 0,
+      account: text(r[4]),
+      url: text(r[5]),
+      active,
+      notes: text(r[7]),
+    });
+    lastRow = i + 1;
+  }
+  return { headerRow: headerIdx + 1, lastRow, bills };
+}
+
+// rows: values of 'Month'!B1:J200 (UNFORMATTED). formulaRows: 'Month'!H1:H200 (FORMULA).
+// Columns: B Due, C Bill, D Amount, E Paid, F Status, G Notes, H Link, J Category.
+export function parseMonth(rows = [], formulaRows = []) {
+  let totalsRow = null;
+  for (let i = 0; i < rows.length; i++) {
+    if (text((rows[i] || [])[1]) === 'TOTALS') {
+      totalsRow = i + 1;
+      break;
+    }
+  }
+  const end = totalsRow ?? rows.length + 1;
+  const bills = [];
+  let emptyRow = null;
+  for (let row = 6; row < end; row++) {
+    const r = rows[row - 1] || [];
+    const bill = text(r[1]);
+    if (!bill) {
+      if (emptyRow === null) emptyRow = row;
+      continue;
+    }
+    bills.push({
+      row,
+      due: num(r[0]),
+      bill,
+      amount: num(r[2]),
+      paid: num(r[3]),
+      status: normalizeStatus(r[4]),
+      notes: text(r[5]),
+      url: parseHyperlink((formulaRows[row - 1] || [])[0]),
+      category: text(r[8]),
+    });
+  }
+  return { totalsRow, emptyRow, bills };
+}
+
+// rows: values of 'Income'!B1:J60 (column B is index 0). Pay dates are serial numbers.
+// Meinardo: B Pay Date, C Period, D Expected. Shanita: G Pay Date, H Period, I Expected.
+export function parseIncome(rows = []) {
+  const out = { meinardo: [], shanita: [] };
+  rows.forEach((raw, i) => {
+    const r = raw || [];
+    const rowNum = i + 1;
+    if (typeof r[0] === 'number' && r[0] > 30000) {
+      out.meinardo.push({ row: rowNum, date: r[0], period: text(r[1]), expected: num(r[2]) });
+    }
+    if (typeof r[5] === 'number' && r[5] > 30000) {
+      out.shanita.push({ row: rowNum, date: r[5], period: text(r[6]), expected: num(r[7]) });
+    }
+  });
+  return out;
+}
+
+// ---------- monthly totals and grouping ----------
+
+// Mirrors the sheet's own header: Expected/Paid/Remaining, and "X/Y bills handled"
+// where Y counts bills with an amount.
+export function summarize(bills) {
+  const expected = round2(bills.reduce((s, b) => s + (b.amount || 0), 0));
+  const paid = round2(bills.reduce((s, b) => s + (b.paid || 0), 0));
+  const remaining = round2(Math.max(expected - paid, 0));
+  const doneAll = bills.filter((b) => DONE_STATUSES.includes(b.status)).length;
+  const total = bills.filter((b) => (b.amount || 0) > 0).length;
+  const done = Math.min(doneAll, total);
+  const pct = expected > 0 ? Math.round((paid / expected) * 100) : null;
+  return { expected, paid, remaining, pct, done, total };
+}
+
+export function groupBills(bills) {
+  const sorted = [...bills].sort((a, b) => (a.due ?? 999) - (b.due ?? 999) || a.bill.localeCompare(b.bill));
+  return {
+    toPay: sorted.filter((b) => b.status === STATUS.NONE),
+    pending: sorted.filter((b) => b.status === STATUS.PENDING),
+    done: sorted.filter((b) => DONE_STATUSES.includes(b.status)),
+  };
+}
+
+// ---------- roll-forward (mirrors the Create New Month Apps Script) ----------
+
+// Yes -> added with "–", AutoPay -> added with "⟳ AutoPay", No -> skipped.
+// Sorted by due day; bills with no due day go last; ties sort by name.
+export function planMonth(bills) {
+  return bills
+    .filter((b) => b.active === 'Yes' || b.active === 'AutoPay')
+    .map((b) => ({
+      bill: b.bill,
+      category: b.category || 'Other',
+      due: b.dueDay ?? null,
+      amount: b.defaultAmount > 0 ? b.defaultAmount : null,
+      status: b.active === 'AutoPay' ? STATUS.AUTOPAY : STATUS.NONE,
+      notes: b.notes,
+      url: b.url,
+    }))
+    .sort((a, b) => ((a.due ?? 999) - (b.due ?? 999)) || a.bill.localeCompare(b.bill));
+}
+
+export function previewPlan(bills) {
+  const plan = planMonth(bills);
+  return {
+    added: plan.length,
+    autopay: plan.filter((p) => p.status === STATUS.AUTOPAY).length,
+    skipped: bills.length - plan.length,
+  };
+}
+
+// ---------- pay calendar ----------
+
+export function lastWithExpected(list) {
+  for (let i = list.length - 1; i >= 0; i--) {
+    if (list[i].expected != null) return list[i];
+  }
+  return null;
+}
+
+// Meinardo: every 14 days from his last known pay date.
+// Shanita: the 1st and 16th of each month. Both are estimates for a new year.
+export function estimatePaySchedule(year, lastMeinardoSerial, meinardoAmount, shanitaAmount) {
+  const start = dateToSerial(year, 0, 1);
+  const end = dateToSerial(year + 1, 0, 1);
+  const meinardo = [];
+  for (let s = lastMeinardoSerial + 14; s < end; s += 14) {
+    if (s >= start) meinardo.push({ date: s, period: fmtMonthDay(s), expected: meinardoAmount });
+  }
+  const shanita = [];
+  for (let mo = 0; mo < 12; mo++) {
+    const lastDay = new Date(Date.UTC(year, mo + 1, 0)).getUTCDate();
+    shanita.push({ date: dateToSerial(year, mo, 1), period: `1-15 ${MONTHS[mo]}`, expected: shanitaAmount });
+    shanita.push({ date: dateToSerial(year, mo, 16), period: `16-${lastDay} ${MONTHS[mo]}`, expected: shanitaAmount });
+  }
+  return { meinardo, shanita };
+}

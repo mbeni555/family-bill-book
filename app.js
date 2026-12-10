@@ -162,7 +162,7 @@ function closeDialog() {
 async function reloadYear() {
   const entry = state.years.find((y) => y.year === state.year);
   if (!entry) throw new Error('That year is not in your list.');
-  state.data = await book.loadBook(entry.id, entry.year);
+  state.data = await book.loadBook(entry.id, entry.year, { readOnly: !!entry.readOnly });
   state.loadedAt = Date.now();
 }
 
@@ -184,6 +184,7 @@ function lastMonthOfYear() {
 
 // The next thing the book needs: a new month, or a new year book.
 function pendingNext() {
+  if (state.data && state.data.readOnly) return null;
   const latest = lastMonthOfYear();
   if (!latest) return null;
   if (latest.month < 11) {
@@ -226,7 +227,7 @@ async function startApp() {
   tabbar.hidden = true;
   setView('<p class="muted center">Opening your bill book…</p>');
   try {
-    state.years = await book.loadYearIndex(CONFIG.firstBookId);
+    state.years = await book.loadYearIndex(CONFIG.firstBookId, CONFIG.archiveBooks);
     await openYear(state.years[state.years.length - 1].year);
   } catch (e) {
     if (e instanceof auth.AuthError) return renderSignIn(e.message);
@@ -283,19 +284,25 @@ function billSub(b) {
   return parts.map(esc).join(' · ');
 }
 
-function billList(items) {
-  return `<section class="card list">${items.map((b) => `
-    <button class="row" data-act="edit-month-bill" data-row="${b.row}">
-      <span class="dot" data-cat="${esc(b.category || 'Other')}"></span>
-      <span class="grow"><strong>${esc(b.bill)}</strong><small>${billSub(b)}</small></span>
-      <span class="amt">${b.amount ? money(b.amount) : '—'}</span>
-      <span class="pill" data-st="${stKey(b.status)}">${esc(STATUS_LABELS[b.status] || 'To pay')}</span>
-    </button>`).join('')}</section>`;
+function billList(items, readOnly = false) {
+  return `<section class="card list">${items.map((b) => (readOnly
+    ? `<div class="row static">
+        <span class="dot" data-cat="${esc(b.category || 'Other')}"></span>
+        <span class="grow"><strong>${esc(b.bill)}</strong><small>${billSub(b)}</small></span>
+        <span class="amt">${b.amount ? money(b.amount) : '—'}</span>
+        <span class="pill" data-st="${stKey(b.status)}">${esc(STATUS_LABELS[b.status] || 'To pay')}</span>
+      </div>`
+    : `<button class="row" data-act="edit-month-bill" data-row="${b.row}">
+        <span class="dot" data-cat="${esc(b.category || 'Other')}"></span>
+        <span class="grow"><strong>${esc(b.bill)}</strong><small>${billSub(b)}</small></span>
+        <span class="amt">${b.amount ? money(b.amount) : '—'}</span>
+        <span class="pill" data-st="${stKey(b.status)}">${esc(STATUS_LABELS[b.status] || 'To pay')}</span>
+      </button>`)).join('')}</section>`;
 }
 
-function listSection(title, items, emptyText = '') {
+function listSection(title, items, emptyText = '', readOnly = false) {
   if (!items.length) return emptyText ? `<p class="muted small center">${esc(emptyText)}</p>` : '';
-  return `<h2>${esc(title)} · ${items.length}</h2>${billList(items)}`;
+  return `<h2>${esc(title)} · ${items.length}</h2>${billList(items, readOnly)}`;
 }
 
 function nextBanner(next) {
@@ -326,10 +333,16 @@ function renderHome() {
       <button class="icon" data-act="next-month" aria-label="Next month" ${idx === 11 ? 'disabled' : ''}>›</button>
     </div>`;
 
-  if (next && latest && latest.month === idx) html += nextBanner(next);
+  const ro = !!state.data.readOnly;
+  if (ro) {
+    html += card(`<div class="grow"><strong>${state.year} archive (read-only)</strong>
+      <small>Older spreadsheet format. You can browse it here or open it in Google Sheets from Account.</small></div>`, 'banner');
+  } else if (next && latest && latest.month === idx) {
+    html += nextBanner(next);
+  }
 
   if (!month) {
-    const canCreate = next && next.kind === 'month' && next.label === title;
+    const canCreate = !ro && next && next.kind === 'month' && next.label === title;
     html += card(`<p class="center">${esc(title)} isn’t set up yet.</p>
       ${canCreate ? `<button class="btn primary block" data-act="create-month">Create ${esc(title)}</button>` : ''}`);
     return setView(html);
@@ -347,12 +360,12 @@ function renderHome() {
     <p class="muted small">${s.pct ?? 0}% paid · ${s.done} of ${s.total} bills handled</p>`, 'summary');
 
   const none = month.bills.length === 0;
-  html += listSection('To pay', g.toPay, none ? 'No bills yet. Add one below.' : 'Nothing left to pay this month.');
-  html += listSection('Pending', g.pending);
+  html += listSection('To pay', g.toPay, none ? 'No bills yet.' : 'Nothing left to pay this month.', ro);
+  html += listSection('Pending', g.pending, '', ro);
   if (g.done.length) {
-    html += `<details class="done"><summary>Done · ${g.done.length}</summary>${billList(g.done)}</details>`;
+    html += `<details class="done" ${ro ? 'open' : ''}><summary>Done · ${g.done.length}</summary>${billList(g.done, ro)}</details>`;
   }
-  html += `<button class="btn secondary block" data-act="add-month-bill">+ Add a one-time bill</button>`;
+  if (!ro) html += `<button class="btn secondary block" data-act="add-month-bill">+ Add a one-time bill</button>`;
   return setView(html);
 }
 
@@ -468,7 +481,7 @@ function renderYear() {
 function renderAccount() {
   const links = state.years.map((y) => `
     <a class="row" href="${sheetUrl(y.id)}" target="_blank" rel="noopener">
-      <span class="grow"><strong>${y.year} Bill Book</strong><small>Open in Google Sheets (your backup)</small></span>
+      <span class="grow"><strong>${y.year} Bill Book${y.readOnly ? ' (archive)' : ''}</strong><small>Open in Google Sheets${y.readOnly ? '' : ' (your backup)'}</small></span>
       <span class="chev">›</span>
     </a>`).join('');
   return setView(`
@@ -729,9 +742,9 @@ function createYearFlow() {
           plan: m.planMonth(d.setup.bills),
           targetYear: target,
           shareWith: others,
-          years: state.years,
+          years: state.years.filter((y) => !y.readOnly),
         });
-        state.years = await book.loadYearIndex(CONFIG.firstBookId);
+        state.years = await book.loadYearIndex(CONFIG.firstBookId, CONFIG.archiveBooks);
       }, { doneMsg: `${target} Bill Book created` });
       if (ok) {
         closeDialog();

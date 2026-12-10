@@ -46,6 +46,21 @@ export function parseMonthTitle(title) {
   return { month, year: Number(match[2]) };
 }
 
+// Matches older book tab names like "Jan 25", "June 25", "Sept 25", "Oct 2025", "Jan'19".
+export function parseLegacyMonthTitle(title, fallbackYear = null) {
+  const match = /^([A-Za-z]{3,9})[\s'’\-]*(\d{2,4})?$/.exec(String(title).trim());
+  if (!match) return null;
+  const prefix = match[1].slice(0, 3).toLowerCase();
+  const month = MONTHS.findIndex((x) => x.toLowerCase() === prefix);
+  if (month < 0) return null;
+  let year = fallbackYear;
+  if (match[2]) {
+    const raw = Number(match[2]);
+    year = raw < 100 ? 2000 + raw : raw;
+  }
+  return year ? { month, year } : null;
+}
+
 export function monthTitle(year, month) {
   return `${MONTHS[month]} ${year}`;
 }
@@ -169,6 +184,38 @@ export function parseMonth(rows = [], formulaRows = []) {
     });
   }
   return { totalsRow, emptyRow, bills };
+}
+
+// Parses older bill books (2017–2025): A Due Date, B Bill, C Amount, D Paid, E Site.
+export function parseLegacyMonth(rows = []) {
+  const bills = [];
+  for (let i = 1; i < rows.length; i++) {
+    const r = rows[i] || [];
+    const bill = text(r[1]);
+    if (!bill || /^total/i.test(bill)) continue;
+    let due = num(r[0]);
+    if (due == null) {
+      const mDue = /(\d{1,2})\s*$/.exec(text(r[0])) || /(\d{1,2})/.exec(text(r[0]));
+      if (mDue) {
+        const d = Number(mDue[1]);
+        if (d >= 1 && d <= 31) due = d;
+      }
+    }
+    const amount = num(r[2]);
+    const paid = num(r[3]);
+    bills.push({
+      row: i + 1,
+      due,
+      bill,
+      amount,
+      paid,
+      status: (paid || 0) > 0 ? STATUS.PAID : STATUS.NONE,
+      notes: '',
+      url: text(r[4]),
+      category: 'Other',
+    });
+  }
+  return { totalsRow: null, emptyRow: null, bills };
 }
 
 // rows: values of 'Income'!B1:J60 (column B is index 0). Pay dates are serial numbers.

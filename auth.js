@@ -14,7 +14,14 @@ let tokenClient = null;
 let accessToken = null;
 let tokenExpiry = 0;
 let waiter = null; // { resolve, reject } for the request in flight
+let silentInFlight = null; // deduplicates concurrent silent token refreshes
 let currentEmail = null;
+
+async function sha256Hex(value) {
+  const bytes = new TextEncoder().encode(value);
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+}
 
 function waitForGoogle(timeoutMs = 10000) {
   return new Promise((resolve, reject) => {
@@ -64,25 +71,35 @@ export async function init() {
 
 function request(options) {
   return new Promise((resolve, reject) => {
+    if (waiter) {
+      waiter.reject(new AuthError('A sign-in request was superseded. Try again.'));
+    }
     waiter = { resolve, reject };
     tokenClient.requestAccessToken(options);
   });
 }
 
 function withTimeout(promise, ms) {
+  let timer = null;
   return Promise.race([
-    promise,
-    new Promise((_, reject) => setTimeout(() => {
-      waiter = null;
-      reject(new AuthError('Signing in took too long.'));
-    }, ms)),
+    promise.finally(() => clearTimeout(timer)),
+    new Promise((_, reject) => {
+      timer = setTimeout(() => {
+        waiter = null;
+        reject(new AuthError('Signing in took too long.'));
+      }, ms);
+    }),
   ]);
 }
 
-async function silentToken() {
+function silentToken() {
+  if (silentInFlight) return silentInFlight;
   const options = { prompt: '' };
   if (currentEmail) options.hint = currentEmail;
-  return withTimeout(request(options), 8000);
+  silentInFlight = withTimeout(request(options), 8000).finally(() => {
+    silentInFlight = null;
+  });
+  return silentInFlight;
 }
 
 async function fetchEmail(token) {
@@ -95,8 +112,18 @@ async function fetchEmail(token) {
   return info.email.toLowerCase();
 }
 
-export function isAllowed(email) {
-  return CONFIG.allowedEmails.map((e) => e.toLowerCase()).includes(String(email).toLowerCase());
+export async function isAllowed(email) {
+  const normalized = String(email || '').trim().toLowerCase();
+  if (!normalized) return false;
+  const hashes = (CONFIG.allowedEmailHashes || []).map((h) => String(h).trim().toLowerCase()).filter(Boolean);
+  const plain = (CONFIG.allowedEmails || []).map((e) => String(e).trim().toLowerCase()).filter(Boolean);
+  if (!hashes.length && !plain.length) return true;
+  if (plain.includes(normalized)) return true;
+  if (hashes.length && globalThis.crypto && globalThis.crypto.subtle) {
+    const hash = await sha256Hex(normalized);
+    return hashes.includes(hash);
+  }
+  return false;
 }
 
 function revokeToken(token) {
@@ -109,9 +136,9 @@ function revokeToken(token) {
 export async function signIn() {
   const token = await request({ prompt: 'select_account' });
   const email = await fetchEmail(token);
-  if (!isAllowed(email)) {
+  if (!(await isAllowed(email))) {
     revokeToken(token);
-    accessToken = null;
+    expire();
     throw new AuthError(`${email} is not on the family list. Sign in with one of the allowed accounts.`);
   }
   currentEmail = email;
@@ -123,9 +150,9 @@ export async function restore(email) {
   currentEmail = email.toLowerCase();
   const token = await silentToken();
   const confirmed = await fetchEmail(token);
-  if (!isAllowed(confirmed)) {
+  if (!(await isAllowed(confirmed))) {
     revokeToken(token);
-    accessToken = null;
+    expire();
     throw new AuthError('This account is no longer on the family list.');
   }
   currentEmail = confirmed;

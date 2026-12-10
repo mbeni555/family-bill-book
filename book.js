@@ -3,15 +3,16 @@
 //   Setup:   B Bill, C Category, D Due Day, E Default Amt, F Account, G Website, H Active, I Notes
 //   Month:   B Due, C Bill, D Amount, E Paid, F Status, G Notes, H Link, J Category (hidden)
 //            row 5 is the header, bills start at row 6, and a "TOTALS" row follows the last bill row.
-//   Income:  B Pay Date, C Period, D Expected (Meinardo); G Pay Date, H Period, I Expected (Shanita)
-//   App:     hidden tab with one row per year: Year, Spreadsheet ID, Title
+//   Income:  B Pay Date, C Period, D Expected (earner 1); G Pay Date, H Period, I Expected (earner 2)
+//   App:     hidden tab with one row per year: Year, Spreadsheet ID, Title, ReadOnly (optional)
+//            plus optional row: Share, comma-separated family emails (for sharing new year books)
 import * as api from './sheets.js';
 import * as m from './model.js';
 
 const q = (title) => `'${String(title).replace(/'/g, "''")}'`;
 
-// Stops text that starts with = + - @ from being read as a formula.
-const safe = (v) => (typeof v === 'string' && /^[=+\-@]/.test(v) ? `'${v}` : (v ?? ''));
+// Stops text that starts with = + - @ (or leading control whitespace) from being read as a formula.
+const safe = (v) => (typeof v === 'string' && /^[\t\r\n]*[=+\-@]/.test(v) ? `'${v}` : (v ?? ''));
 
 function requireTotals(month) {
   if (!month.totalsRow) throw new Error(`Could not find the TOTALS row on ${month.title}.`);
@@ -19,19 +20,32 @@ function requireTotals(month) {
 
 // ---------- loading ----------
 
-// The list of year books, from the App tab in the first book (or just that book if no App tab yet),
-// plus any older read-only archive books configured in config.js.
+// The list of year books + optional share emails from the private hidden "App" tab in the first book
+// (plus any optional fallback archiveBooks in config.js).
 export async function loadYearIndex(firstId, archiveBooks = []) {
   const first = await api.getBook(firstId);
-  let active = [];
+  let fromApp = [];
+  const shareSet = new Set();
   if (first.sheets.some((s) => s.title === m.APP_TAB)) {
-    const [rows] = await api.batchGetValues(firstId, [`${q(m.APP_TAB)}!A1:C100`]);
-    active = rows
-      .slice(1)
-      .map((r) => ({ year: m.num(r[0]), id: m.text(r[1]), title: m.text(r[2]), readOnly: false }))
-      .filter((y) => y.year && y.id);
+    const [rows] = await api.batchGetValues(firstId, [`${q(m.APP_TAB)}!A1:D100`]);
+    rows.slice(1).forEach((r) => {
+      const colA = m.text((r || [])[0]);
+      if (/^share$/i.test(colA)) {
+        m.text(r[1])
+          .split(/[,;\s]+/)
+          .map((e) => e.trim().toLowerCase())
+          .filter((e) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e))
+          .forEach((e) => shareSet.add(e));
+        return;
+      }
+      const year = m.num(r[0]);
+      const id = m.parseSpreadsheetId(r[1]);
+      if (!year || !id) return;
+      const readOnly = /^(yes|true|1|archive|readonly|read-only)$/i.test(m.text(r[3]));
+      fromApp.push({ year, id, title: m.text(r[2]) || `${year} Bill Book`, readOnly });
+    });
   }
-  if (!active.length) {
+  if (!fromApp.some((y) => !y.readOnly)) {
     const years = first.sheets
       .map((s) => m.parseMonthTitle(s.title))
       .filter(Boolean)
@@ -39,13 +53,20 @@ export async function loadYearIndex(firstId, archiveBooks = []) {
     const counts = {};
     years.forEach((y) => { counts[y] = (counts[y] || 0) + 1; });
     const best = Object.keys(counts).sort((a, b) => counts[b] - counts[a])[0];
-    active = [{ year: best ? Number(best) : new Date().getFullYear(), id: firstId, title: first.title, readOnly: false }];
+    const activeYear = best ? Number(best) : new Date().getFullYear();
+    fromApp = [
+      ...fromApp.filter((y) => y.year !== activeYear),
+      { year: activeYear, id: firstId, title: first.title, readOnly: false },
+    ];
   }
-  const seen = new Set(active.map((y) => y.year));
+  const seen = new Set(fromApp.map((y) => y.year));
   const archives = (archiveBooks || [])
     .filter((a) => a && a.year && a.id && !seen.has(a.year))
     .map((a) => ({ year: a.year, id: a.id, title: a.title || `${a.year} Bill Book`, readOnly: true }));
-  return [...archives, ...active].sort((a, b) => a.year - b.year);
+  return {
+    years: [...archives, ...fromApp].sort((a, b) => a.year - b.year),
+    shareEmails: [...shareSet],
+  };
 }
 
 // Everything the screens need for one year's book, in as few requests as possible.
@@ -241,14 +262,14 @@ export async function addMonthBill(data, month, f) {
   let row = month.emptyRow;
   if (!row) {
     // Insert inside the bill table (above the last bill row) so the TOTALS formulas grow with it.
-    const at = month.totalsRow - 2;
+    const at = Math.max(5, month.totalsRow - 2);
     await api.batchUpdate(data.id, [{
       insertDimension: {
         range: { sheetId: month.sheetId, dimension: 'ROWS', startIndex: at, endIndex: at + 1 },
         inheritFromBefore: true,
       },
     }]);
-    row = month.totalsRow - 1;
+    row = at + 1;
   }
   return saveMonthRow(data, month, row, f);
 }
@@ -271,7 +292,7 @@ export function saveSetupBill(data, row, f) {
     f.dueDay ?? '',
     f.defaultAmount ?? '',
     safe(f.account ?? ''),
-    f.url ?? '',
+    safe(f.url ?? ''),
     f.active,
     safe(f.notes ?? ''),
   ]];
@@ -376,40 +397,43 @@ export async function createMonthInBook(data, template, plan, title) {
 
 // ---------- starting a new year ----------
 
-async function writeYearIndex(bookId, years, hasAppTab) {
+async function writeYearIndex(bookId, years, hasAppTab, shareEmails = []) {
   if (!hasAppTab) {
     await api.batchUpdate(bookId, [{ addSheet: { properties: { title: m.APP_TAB, hidden: true } } }]);
   }
   const values = [
-    ['Year', 'Spreadsheet ID', 'Title'],
-    ...years.map((y) => [y.year, safe(y.id), safe(y.title)]),
+    ['Year', 'Spreadsheet ID', 'Title', 'ReadOnly'],
+    ...years.map((y) => [y.year, safe(y.id), safe(y.title), y.readOnly ? 'Yes' : '']),
   ];
-  return api.batchUpdateValues(bookId, [{ range: `${q(m.APP_TAB)}!A1:C${values.length}`, values }]);
+  if (shareEmails.length) {
+    values.push(['Share', safe(shareEmails.join(', ')), '', '']);
+  }
+  return api.batchUpdateValues(bookId, [{ range: `${q(m.APP_TAB)}!A1:D${values.length}`, values }]);
 }
 
 function buildIncomeLayout(year, income) {
-  const lastM = m.lastWithExpected(income.meinardo);
-  const lastS = m.lastWithExpected(income.shanita);
+  const lastPrimary = m.lastWithExpected(income.primary.entries);
+  const lastSecondary = m.lastWithExpected(income.secondary.entries);
   const pay = m.estimatePaySchedule(
     year,
-    lastM ? lastM.date : m.dateToSerial(year - 1, 11, 31),
-    lastM && lastM.expected != null ? lastM.expected : 0,
-    lastS && lastS.expected != null ? lastS.expected : 0,
+    lastPrimary ? lastPrimary.date : m.dateToSerial(year - 1, 11, 31),
+    lastPrimary && lastPrimary.expected != null ? lastPrimary.expected : 0,
+    lastSecondary && lastSecondary.expected != null ? lastSecondary.expected : 0,
   );
   const grid = {};
   const set = (r, c, v) => { (grid[r] = grid[r] || {})[c] = v; };
   const iso = (serial) => m.serialToDate(serial).toISOString().slice(0, 10);
   set(2, 0, `Income — ${year}`);
   set(3, 0, 'Pay dates for this year are estimates. Check them against your pay stubs and update if they change.');
-  set(5, 0, 'Meinardo (biweekly)');
-  set(5, 5, 'Shanita (1st & 16th)');
-  // Same columns as the 2026 tab: B..E for Meinardo, G..J for Shanita (F is a spacer).
+  set(5, 0, safe(income.primary.header || 'Person 1 (biweekly)'));
+  set(5, 5, safe(income.secondary.header || 'Person 2 (1st & 16th)'));
+  // Same columns as the template tab: B..E for earner 1, G..J for earner 2 (F is a spacer).
   ['Pay Date', 'Period', 'Expected', 'Actual Deposit'].forEach((h, i) => { set(9, i, h); set(9, 5 + i, h); });
-  pay.meinardo.forEach((p, i) => {
+  pay.primary.forEach((p, i) => {
     const r = 10 + i;
     set(r, 0, iso(p.date)); set(r, 1, p.period); set(r, 2, p.expected);
   });
-  pay.shanita.forEach((p, i) => {
+  pay.secondary.forEach((p, i) => {
     const r = 10 + i;
     set(r, 5, iso(p.date)); set(r, 6, p.period); set(r, 7, p.expected);
   });
@@ -424,8 +448,8 @@ function buildIncomeLayout(year, income) {
 }
 
 // Creates "<year> Bill Book": copies Setup and the latest month, builds the first month,
-// adds an Income calendar and the App index, updates every book's year list, and shares it.
-export async function createNextYearBook({ source, latest, plan, targetYear, shareWith, years }) {
+// adds an Income calendar and the App index, updates every writable book's year list, and shares it.
+export async function createNextYearBook({ source, latest, plan, targetYear, shareWith, years, shareEmails = [] }) {
   requireTotals(latest);
   const created = await api.createSpreadsheet(`${targetYear} Bill Book`);
   const newId = created.id;
@@ -453,14 +477,15 @@ export async function createNextYearBook({ source, latest, plan, targetYear, sha
 
   const allYears = [
     ...years.filter((y) => y.year !== targetYear),
-    { year: targetYear, id: newId, title: `${targetYear} Bill Book` },
+    { year: targetYear, id: newId, title: `${targetYear} Bill Book`, readOnly: false },
   ].sort((a, b) => a.year - b.year);
 
-  await writeYearIndex(newId, allYears, true);
+  const mergedShare = [...new Set([...shareEmails, ...shareWith].map((e) => e.trim().toLowerCase()).filter(Boolean))];
+  await writeYearIndex(newId, allYears, true, mergedShare);
   for (const y of allYears) {
-    if (y.id === newId) continue;
+    if (y.id === newId || y.readOnly) continue;
     const info = await api.getBook(y.id);
-    await writeYearIndex(y.id, allYears, info.sheets.some((s) => s.title === m.APP_TAB));
+    await writeYearIndex(y.id, allYears, info.sheets.some((s) => s.title === m.APP_TAB), mergedShare);
   }
 
   const shareErrors = [];

@@ -75,18 +75,32 @@ export function normalizeStatus(value) {
   return STATUS.NONE;
 }
 
+export function isWebUrl(url) {
+  return /^https?:\/\//i.test(text(url));
+}
+
+export function parseSpreadsheetId(input) {
+  const t = text(input);
+  if (!t) return null;
+  const fromUrl = /\/spreadsheets\/d\/([a-zA-Z0-9_-]{20,})/.exec(t);
+  if (fromUrl) return fromUrl[1];
+  if (/^[a-zA-Z0-9_-]{20,}$/.test(t)) return t;
+  return null;
+}
+
 export function parseHyperlink(formula) {
   const f = text(formula);
   const match = /HYPERLINK\(\s*"([^"]+)"/i.exec(f);
-  if (match) return match[1];
-  if (/^https?:\/\//i.test(f)) return f;
+  if (match) return isWebUrl(match[1]) ? match[1].trim() : '';
+  if (isWebUrl(f)) return f;
   return '';
 }
 
 export function hyperlinkFormula(url) {
-  if (!url) return '';
-  const safeUrl = url.replace(/"/g, '%22');
-  const label = url.replace(/^https?:\/\/(www\.)?/i, '').split('/')[0];
+  const clean = text(url).replace(/[\r\n\t]/g, '');
+  if (!isWebUrl(clean)) return '';
+  const safeUrl = clean.replace(/"/g, '%22');
+  const label = clean.replace(/^https?:\/\/(www\.)?/i, '').split('/')[0];
   return `=HYPERLINK("${safeUrl}","${label.replace(/"/g, '')}")`;
 }
 
@@ -218,21 +232,51 @@ export function parseLegacyMonth(rows = []) {
   return { totalsRow: null, emptyRow: null, bills };
 }
 
+function personName(header, fallback) {
+  const cleaned = text(header).replace(/\s*\([^)]*\)\s*$/, '').trim();
+  return cleaned || fallback;
+}
+
 // rows: values of 'Income'!B1:J60 (column B is index 0). Pay dates are serial numbers.
-// Meinardo: B Pay Date, C Period, D Expected. Shanita: G Pay Date, H Period, I Expected.
+// Earner 1: B Pay Date, C Period, D Expected. Earner 2: G Pay Date, H Period, I Expected.
+// Section headers (typically row 5, cols B and G) supply the display names dynamically.
 export function parseIncome(rows = []) {
-  const out = { meinardo: [], shanita: [] };
+  let primaryHeader = '';
+  let secondaryHeader = '';
+  for (let i = 0; i < Math.min(rows.length, 10); i++) {
+    const r = rows[i] || [];
+    const a = text(r[0]);
+    const b = text(r[5]);
+    if (/^pay\s*date$/i.test(a) || /^pay\s*date$/i.test(b)) break;
+    if (a && b && !/^income\b/i.test(a)) {
+      primaryHeader = a;
+      secondaryHeader = b;
+    }
+  }
+  const primary = [];
+  const secondary = [];
   rows.forEach((raw, i) => {
     const r = raw || [];
     const rowNum = i + 1;
     if (typeof r[0] === 'number' && r[0] > 30000) {
-      out.meinardo.push({ row: rowNum, date: r[0], period: text(r[1]), expected: num(r[2]) });
+      primary.push({ row: rowNum, date: r[0], period: text(r[1]), expected: num(r[2]) });
     }
     if (typeof r[5] === 'number' && r[5] > 30000) {
-      out.shanita.push({ row: rowNum, date: r[5], period: text(r[6]), expected: num(r[7]) });
+      secondary.push({ row: rowNum, date: r[5], period: text(r[6]), expected: num(r[7]) });
     }
   });
-  return out;
+  return {
+    primary: {
+      name: personName(primaryHeader, 'Person 1'),
+      header: primaryHeader || 'Person 1 (biweekly)',
+      entries: primary,
+    },
+    secondary: {
+      name: personName(secondaryHeader, 'Person 2'),
+      header: secondaryHeader || 'Person 2 (1st & 16th)',
+      entries: secondary,
+    },
+  };
 }
 
 // ---------- monthly totals and grouping ----------
@@ -306,20 +350,20 @@ export function lastWithExpected(list) {
   return null;
 }
 
-// Meinardo: every 14 days from his last known pay date.
-// Shanita: the 1st and 16th of each month. Both are estimates for a new year.
-export function estimatePaySchedule(year, lastMeinardoSerial, meinardoAmount, shanitaAmount) {
+// Primary earner: every 14 days from the last known pay date.
+// Secondary earner: the 1st and 16th of each month. Both are estimates for a new year.
+export function estimatePaySchedule(year, lastBiweeklySerial, biweeklyAmount, semiMonthlyAmount) {
   const start = dateToSerial(year, 0, 1);
   const end = dateToSerial(year + 1, 0, 1);
-  const meinardo = [];
-  for (let s = lastMeinardoSerial + 14; s < end; s += 14) {
-    if (s >= start) meinardo.push({ date: s, period: fmtMonthDay(s), expected: meinardoAmount });
+  const primary = [];
+  for (let s = lastBiweeklySerial + 14; s < end; s += 14) {
+    if (s >= start) primary.push({ date: s, period: fmtMonthDay(s), expected: biweeklyAmount });
   }
-  const shanita = [];
+  const secondary = [];
   for (let mo = 0; mo < 12; mo++) {
     const lastDay = new Date(Date.UTC(year, mo + 1, 0)).getUTCDate();
-    shanita.push({ date: dateToSerial(year, mo, 1), period: `1-15 ${MONTHS[mo]}`, expected: shanitaAmount });
-    shanita.push({ date: dateToSerial(year, mo, 16), period: `16-${lastDay} ${MONTHS[mo]}`, expected: shanitaAmount });
+    secondary.push({ date: dateToSerial(year, mo, 1), period: `1-15 ${MONTHS[mo]}`, expected: semiMonthlyAmount });
+    secondary.push({ date: dateToSerial(year, mo, 16), period: `16-${lastDay} ${MONTHS[mo]}`, expected: semiMonthlyAmount });
   }
-  return { meinardo, shanita };
+  return { primary, secondary };
 }

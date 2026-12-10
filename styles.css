@@ -85,6 +85,20 @@ a { color: var(--brand); }
   border-bottom: 1px solid var(--line);
 }
 .brand { font-weight: 700; font-size: 1.05rem; color: var(--brand); }
+.topbar-actions { display: flex; align-items: center; gap: 8px; }
+.icon-sm {
+  appearance: none;
+  width: 34px;
+  height: 34px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 1.05rem;
+  line-height: 1;
+  cursor: pointer;
+}
+.icon-sm:active { background: var(--brand-soft); }
 #year-select {
   font: inherit;
   font-weight: 600;

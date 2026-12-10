@@ -16,7 +16,10 @@
 <body>
   <header class="topbar">
     <div class="brand">Bill Book</div>
-    <select id="year-select" aria-label="Bill book year" hidden></select>
+    <div class="topbar-actions">
+      <button id="refresh-btn" class="icon-sm" type="button" aria-label="Refresh data" title="Refresh" hidden>↻</button>
+      <select id="year-select" aria-label="Bill book year" hidden></select>
+    </div>
   </header>
 
   <main id="view" class="view" aria-live="polite">

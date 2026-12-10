@@ -6,6 +6,7 @@ import * as m from './model.js';
 import * as book from './book.js';
 
 const LS_EMAIL = 'billbook.email';
+const LS_BOOK_ID = 'billbook.bookId';
 const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 const view = document.getElementById('view');
@@ -18,9 +19,11 @@ const toastEl = document.getElementById('toast');
 
 const state = {
   email: null,
-  years: [],      // [{ year, id, title, readOnly }]
-  year: null,     // selected year
-  data: null,     // loaded workbook for that year
+  firstBookId: null,
+  shareEmails: [], // optional family emails stored in the private App tab
+  years: [],       // [{ year, id, title, readOnly }]
+  year: null,      // selected year
+  data: null,      // loaded workbook for that year
   cache: new Map(), // year -> { data, loadedAt }
   compareYear: null,
   tab: 'home',
@@ -55,8 +58,25 @@ const selectHtml = (name, options, selected) => `<select name="${name}">${option
   const [value, label] = pair(o);
   return `<option value="${esc(value)}" ${value === selected ? 'selected' : ''}>${esc(label)}</option>`;
 }).join('')}</select>`;
-const sheetUrl = (id) => `https://docs.google.com/spreadsheets/d/${id}/edit`;
-const isWebUrl = (u) => /^https?:\/\//i.test(u);
+const sheetUrl = (id) => `https://docs.google.com/spreadsheets/d/${encodeURIComponent(id)}/edit`;
+const isWebUrl = m.isWebUrl;
+
+function captureBookFromHash() {
+  if (!window.location.hash) return;
+  const params = new URLSearchParams(window.location.hash.slice(1));
+  const raw = params.get('book');
+  const id = m.parseSpreadsheetId(raw);
+  if (id) {
+    localStorage.setItem(LS_BOOK_ID, id);
+    window.history.replaceState(null, '', window.location.pathname + window.location.search);
+  }
+}
+
+function resolveFirstBookId() {
+  return m.parseSpreadsheetId(CONFIG.firstBookId)
+    || m.parseSpreadsheetId(localStorage.getItem(LS_BOOK_ID))
+    || null;
+}
 
 const STATUS_KEYS = {
   [m.STATUS.NONE]: 'none',
@@ -269,11 +289,94 @@ function renderError(msg) {
   setView(card(`<p class="error">${esc(msg)}</p><button class="btn secondary" data-act="retry">Try again</button>`));
 }
 
+function renderConnectBook(note = '') {
+  tabbar.hidden = true;
+  yearSelect.hidden = true;
+  refreshBtn.hidden = true;
+  setView(card(`
+    <h1>Connect your Bill Book</h1>
+    <p class="muted">Paste your Google Sheet link or spreadsheet ID once on this device. It stays saved locally in your browser.</p>
+    ${note ? `<p class="error">${esc(note)}</p>` : ''}
+    <form class="form" id="connect-form">
+      ${field('Google Sheet URL or ID', '<input name="book" required placeholder="https://docs.google.com/spreadsheets/d/…" autocomplete="off" />')}
+      <button class="btn primary block" type="submit">Connect Bill Book</button>
+    </form>
+    <button class="btn ghost block" data-act="sign-out">Sign out</button>
+  `, 'signin'));
+  const form = $('#connect-form', view);
+  if (form) {
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const raw = new FormData(form).get('book');
+      const id = m.parseSpreadsheetId(raw);
+      if (!id) return renderConnectBook('That doesn’t look like a Google Sheet link or ID.');
+      localStorage.setItem(LS_BOOK_ID, id);
+      state.cache.clear();
+      return startApp();
+    });
+  }
+}
+
+function openSwitchBook() {
+  openDialog(`
+    <h2>Switch Bill Book</h2>
+    <p class="muted small">Paste the Google Sheet URL or ID of your main Bill Book. It is saved only on this device.</p>
+    <form class="form">
+      ${field('Google Sheet URL or ID', `<input name="book" required value="${esc(state.firstBookId || '')}" autocomplete="off" />`)}
+      <p class="error" id="dlg-error" hidden></p>
+      <div class="actions">
+        <span class="spacer"></span>
+        <button type="button" class="btn ghost" data-dlg="cancel">Cancel</button>
+        <button type="submit" class="btn primary">Connect</button>
+      </div>
+    </form>`, {
+    submit: async (fd) => {
+      const id = m.parseSpreadsheetId(fd.get('book'));
+      if (!id) return setDlgError('Enter a valid Google Sheet URL or spreadsheet ID.');
+      localStorage.setItem(LS_BOOK_ID, id);
+      state.cache.clear();
+      closeDialog();
+      await startApp();
+      return undefined;
+    },
+  });
+}
+
+async function copySetupLink() {
+  if (!state.firstBookId) return;
+  const url = `${window.location.origin}${window.location.pathname}#book=${encodeURIComponent(state.firstBookId)}`;
+  try {
+    await navigator.clipboard.writeText(url);
+    toast('Setup link copied — share privately with family');
+  } catch (e) {
+    openDialog(`
+      <h2>Device setup link</h2>
+      <p class="muted small">Open this link on another family phone or tablet once to connect your Bill Book automatically. Keep the link private.</p>
+      <form class="form">
+        ${field('Setup link', `<input id="setup-link-input" readonly value="${esc(url)}" />`)}
+        <div class="actions">
+          <span class="spacer"></span>
+          <button type="button" class="btn primary" data-dlg="cancel">Done</button>
+        </div>
+      </form>`);
+    const linkInput = $('#setup-link-input', dlgBody);
+    if (linkInput) {
+      linkInput.addEventListener('focus', () => linkInput.select());
+      linkInput.select();
+    }
+  }
+}
+
 async function startApp() {
+  const firstId = resolveFirstBookId();
+  if (!firstId) return renderConnectBook();
+  state.firstBookId = firstId;
   tabbar.hidden = true;
   setView('<p class="muted center">Opening your bill book…</p>');
   try {
-    state.years = await book.loadYearIndex(CONFIG.firstBookId, CONFIG.archiveBooks);
+    const index = await book.loadYearIndex(firstId, CONFIG.archiveBooks);
+    state.years = index.years;
+    state.shareEmails = index.shareEmails;
     await openYear(state.years[state.years.length - 1].year, { fast: true });
   } catch (e) {
     if (e instanceof auth.AuthError) return renderSignIn(e.message);
@@ -296,8 +399,11 @@ async function onSignIn() {
 function signOut() {
   auth.forget();
   localStorage.removeItem(LS_EMAIL);
+  localStorage.removeItem(LS_BOOK_ID);
   state.cache.clear();
-  Object.assign(state, { email: null, years: [], year: null, data: null, monthIdx: null, tab: 'home' });
+  Object.assign(state, {
+    email: null, firstBookId: null, shareEmails: [], years: [], year: null, data: null, monthIdx: null, tab: 'home',
+  });
   renderSignIn('You are signed out on this device.');
 }
 
@@ -394,6 +500,10 @@ function renderHome() {
   }
 
   if (!month) {
+    if (state.data.partial) {
+      html += `<p class="muted center">Loading ${esc(title)}…</p>`;
+      return setView(html);
+    }
     const canCreate = !ro && next && next.kind === 'month' && next.label === title;
     html += card(`<p class="center">${esc(title)} isn’t set up yet.</p>
       ${canCreate ? `<button class="btn primary block" data-act="create-month">Create ${esc(title)}</button>` : ''}`);
@@ -402,13 +512,14 @@ function renderHome() {
 
   const s = m.summarize(month.bills);
   const g = m.groupBills(month.bills);
+  const pctWidth = Math.max(0, Math.min(s.pct ?? 0, 100));
   html += card(`
     <div class="stats">
       <div><span>Expected</span><strong>${money(s.expected)}</strong></div>
       <div><span>Paid</span><strong>${money(s.paid)}</strong></div>
       <div><span>Left</span><strong class="${s.remaining > 0 ? '' : 'good'}">${money(s.remaining)}</strong></div>
     </div>
-    <div class="bar"><span style="width:${Math.min(s.pct ?? 0, 100)}%"></span></div>
+    <div class="bar"><span style="width:${pctWidth}%"></span></div>
     <p class="muted small">${s.pct ?? 0}% paid · ${s.done} of ${s.total} bills handled</p>`, 'summary');
 
   const none = month.bills.length === 0;
@@ -468,8 +579,8 @@ function renderIncome() {
     : 'This book has no Income tab.'));
   const today = m.todaySerial();
   const rows = [
-    ...inc.meinardo.map((r) => ({ ...r, who: 'Meinardo' })),
-    ...inc.shanita.map((r) => ({ ...r, who: 'Shanita' })),
+    ...inc.primary.entries.map((r) => ({ ...r, who: inc.primary.name })),
+    ...inc.secondary.entries.map((r) => ({ ...r, who: inc.secondary.name })),
   ].sort((a, b) => (a.date - b.date) || a.who.localeCompare(b.who));
   const next = rows.find((r) => r.date >= today);
 
@@ -497,6 +608,9 @@ function renderIncome() {
 }
 
 function renderYear() {
+  if (state.data.partial) {
+    return setView(`<h1>${state.year} at a glance</h1><p class="muted center">Loading year summary…</p>`);
+  }
   const months = state.data.months.filter((x) => x.year === state.year);
   const rows = Array.from({ length: 12 }, (_, i) => ({ i, mo: months.find((x) => x.month === i) }));
   const next = pendingNext();
@@ -576,14 +690,18 @@ function renderYear() {
 
 function renderAccount() {
   const links = state.years.map((y) => `
-    <a class="row" href="${sheetUrl(y.id)}" target="_blank" rel="noopener">
+    <a class="row" href="${esc(sheetUrl(y.id))}" target="_blank" rel="noopener noreferrer">
       <span class="grow"><strong>${y.year} Bill Book${y.readOnly ? ' (archive)' : ''}</strong><small>Open in Google Sheets${y.readOnly ? '' : ' (your backup)'}</small></span>
       <span class="chev">›</span>
     </a>`).join('');
   return setView(`
     <h1>Account</h1>
     ${card(`<p>Signed in as <strong>${esc(state.email)}</strong></p>
-      <button class="btn secondary" data-act="sign-out">Sign out on this device</button>`)}
+      <div class="actions">
+        <button class="btn secondary" data-act="copy-setup-link">Copy device setup link</button>
+        ${CONFIG.firstBookId ? '' : '<button class="btn ghost" data-act="switch-book">Switch bill book</button>'}
+        <button class="btn ghost" data-act="sign-out">Sign out</button>
+      </div>`)}
     <h2>Your bill books</h2>
     <section class="card list">${links}</section>
     <p class="muted small">Your Google Sheets are the backup. Everything entered in this app is saved there.</p>`);
@@ -606,13 +724,13 @@ function openMonthBill(row) {
     ? state.data.setup.bills.find((s) => s.bill.toLowerCase() === b.bill.toLowerCase())
     : null;
   const siteLink = isWebUrl(v.url)
-    ? `<a class="open-site" href="${esc(v.url)}" target="_blank" rel="noopener">Open payment site ↗</a>`
+    ? `<a class="open-site" href="${esc(v.url)}" target="_blank" rel="noopener noreferrer">Open payment site ↗</a>`
     : '';
   openDialog(`
     <h2>${b ? 'Edit bill' : 'Add a one-time bill'}</h2>
     <p class="muted small">${esc(month.title)} only.${setupMatch ? '' : ' Setup isn’t changed.'}</p>
     <form class="form">
-      ${field('Bill', `<input name="bill" required value="${esc(v.bill)}" placeholder="e.g. Kidswalk Camp" />`)}
+      ${field('Bill', `<input name="bill" required value="${esc(v.bill)}" placeholder="e.g. Summer Camp" />`)}
       <div class="two">
         ${field('Due day', `<input name="due" type="number" min="1" max="31" inputmode="numeric" value="${amtVal(v.due)}" />`)}
         ${field('Category', selectHtml('category', m.CATEGORIES, v.category || 'Other'))}
@@ -743,7 +861,7 @@ function openSetupBill(row) {
         ${field('Roll into new months', selectHtml('active', [['Yes', 'Yes, monthly'], ['AutoPay', 'AutoPay'], ['No', 'No, skip']], v.active))}
       </div>
       ${field('Account', `<input name="account" value="${esc(v.account)}" />`)}
-      ${field('Website', `<input name="url" type="url" inputmode="url" placeholder="https://" value="${esc(v.url)}" />${isWebUrl(v.url) ? `<a class="open-site" href="${esc(v.url)}" target="_blank" rel="noopener">Open website ↗</a>` : ''}`)}
+      ${field('Website', `<input name="url" type="url" inputmode="url" placeholder="https://" value="${esc(v.url)}" />${isWebUrl(v.url) ? `<a class="open-site" href="${esc(v.url)}" target="_blank" rel="noopener noreferrer">Open website ↗</a>` : ''}`)}
       ${field('Notes', loginNotesField(v.notes))}
       <p class="error" id="dlg-error" hidden></p>
       <div class="actions">
@@ -834,7 +952,7 @@ function createYearFlow() {
   const latest = lastMonthOfYear();
   if (!d.setup || !latest) return toast('This book needs a Setup tab and at least one month first.', true);
   const target = next.year;
-  const others = CONFIG.allowedEmails.filter((e) => e.toLowerCase() !== state.email.toLowerCase());
+  const defaultOthers = state.shareEmails.filter((e) => e.toLowerCase() !== state.email.toLowerCase());
   const risky = d.setup.bills.filter((b) => m.looksLikeLogin(b.notes)).map((b) => b.bill);
   openDialog(`
     <h2>Start the ${target} Bill Book</h2>
@@ -844,16 +962,25 @@ function createYearFlow() {
       <li>January ${target}, built from that list</li>
       <li>An Income calendar with estimated pay dates</li>
     </ul>
-    <p>It will be shared with ${others.map(esc).join(', ') || 'no one else'}. Your ${state.year} book stays the same, except for a hidden “App” tab that lists the years.</p>
-    <p class="muted small">The Dashboard and Annual tabs aren’t copied. The app calculates the same totals itself.</p>
-    ${risky.length ? `<p class="warn-text"><strong>Heads up:</strong> ${risky.map(esc).join(', ')} has a login in its notes. The notes would be copied into the new book too. Consider moving that login to a password manager first.</p>` : ''}
-    <p class="error" id="dlg-error" hidden></p>
-    <div class="actions">
-      <span class="spacer"></span>
-      <button type="button" class="btn ghost" data-dlg="cancel">Cancel</button>
-      <button type="button" class="btn primary" data-dlg="go">Create ${target} Book</button>
-    </div>`, {
-    go: async () => {
+    <form class="form">
+      ${field('Share with family email(s) (optional)', `<input name="shareWith" value="${esc(defaultOthers.join(', '))}" placeholder="partner@gmail.com" autocomplete="email" />`)}
+      <p class="muted small">Your ${state.year} book stays the same, except for a hidden “App” tab that lists the years. The Dashboard and Annual tabs aren’t copied.</p>
+      ${risky.length ? `<p class="warn-text"><strong>Heads up:</strong> ${risky.map(esc).join(', ')} has a login in its notes. The notes would be copied into the new book too. Consider moving that login to a password manager first.</p>` : ''}
+      <p class="error" id="dlg-error" hidden></p>
+      <div class="actions">
+        <span class="spacer"></span>
+        <button type="button" class="btn ghost" data-dlg="cancel">Cancel</button>
+        <button type="submit" class="btn primary">Create ${target} Book</button>
+      </div>
+    </form>`, {
+    submit: async (fd) => {
+      const rawShare = String(fd.get('shareWith') ?? '').trim();
+      const entered = rawShare
+        ? rawShare.split(/[,;\s]+/).map((e) => e.trim().toLowerCase()).filter(Boolean)
+        : [];
+      const invalid = entered.find((e) => !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e));
+      if (invalid) return setDlgError(`“${invalid}” doesn’t look like an email address.`);
+      const shareWith = entered.filter((e) => e !== state.email.toLowerCase());
       let result = null;
       const ok = await run(async () => {
         result = await book.createNextYearBook({
@@ -861,10 +988,13 @@ function createYearFlow() {
           latest,
           plan: m.planMonth(d.setup.bills),
           targetYear: target,
-          shareWith: others,
-          years: state.years.filter((y) => !y.readOnly),
+          shareWith,
+          years: state.years,
+          shareEmails: [...new Set([state.email, ...state.shareEmails, ...shareWith])],
         });
-        state.years = await book.loadYearIndex(CONFIG.firstBookId, CONFIG.archiveBooks);
+        const index = await book.loadYearIndex(state.firstBookId, CONFIG.archiveBooks);
+        state.years = index.years;
+        state.shareEmails = index.shareEmails;
       }, { doneMsg: `${target} Bill Book created` });
       if (ok) {
         closeDialog();
@@ -873,6 +1003,7 @@ function createYearFlow() {
           toast(`Couldn’t share with ${result.shareErrors.join(', ')}. Share the new book from Google Sheets.`, true);
         }
       }
+      return undefined;
     },
   });
 }
@@ -889,6 +1020,8 @@ function shiftMonth(delta) {
 const ACTIONS = {
   'sign-in': () => onSignIn(),
   'sign-out': () => signOut(),
+  'copy-setup-link': () => copySetupLink(),
+  'switch-book': () => openSwitchBook(),
   retry: () => boot(),
   'prev-month': () => shiftMonth(-1),
   'next-month': () => shiftMonth(1),
@@ -1037,6 +1170,7 @@ function wire() {
 }
 
 async function boot() {
+  captureBookFromHash();
   setView('<p class="muted center">Loading…</p>');
   try {
     await auth.init();

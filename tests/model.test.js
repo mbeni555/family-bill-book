@@ -30,14 +30,28 @@ test('normalizeStatus maps variants cleanly', () => {
   assert.equal(m.normalizeStatus(''), m.STATUS.NONE);
 });
 
-test('hyperlinks and login detection', () => {
+test('hyperlinks, URL validation, and login detection', () => {
   assert.equal(m.parseHyperlink('=HYPERLINK("https://example.com/pay","example.com")'), 'https://example.com/pay');
   assert.equal(m.parseHyperlink('https://example.com'), 'https://example.com');
+  assert.equal(m.parseHyperlink('=HYPERLINK("javascript:alert(1)","bad")'), '');
+  assert.equal(m.parseHyperlink('javascript:alert(1)'), '');
   assert.equal(m.hyperlinkFormula('https://www.example.com/pay'), '=HYPERLINK("https://www.example.com/pay","example.com")');
+  assert.equal(m.hyperlinkFormula('javascript:alert(1)'), '');
   assert.equal(m.hyperlinkFormula(''), '');
   assert.equal(m.looksLikeLogin('user@example.com / secret123'), true);
   assert.equal(m.looksLikeLogin('Password: abc'), true);
   assert.equal(m.looksLikeLogin('Auto ACH on the 4th'), false);
+});
+
+test('parseSpreadsheetId accepts URLs and raw IDs and rejects invalid values', () => {
+  const sampleId = '1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-ab';
+  assert.equal(m.parseSpreadsheetId(sampleId), sampleId);
+  assert.equal(
+    m.parseSpreadsheetId(`https://docs.google.com/spreadsheets/d/${sampleId}/edit#gid=0`),
+    sampleId,
+  );
+  assert.equal(m.parseSpreadsheetId('not-a-valid-id'), null);
+  assert.equal(m.parseSpreadsheetId(''), null);
 });
 
 test('serial dates round-trip', () => {
@@ -113,7 +127,7 @@ test('parseLegacyMonth parses older A:E bill rows', () => {
   const rows = [
     ['Due Date', 'Bill', 'Amount', 'Paid', 'Site'],
     ['1', 'Mortgage', 1500, 1500, 'https://bank.example'],
-    ['M(6) 3', 'Trash', 35, null, 'gflenv.com'],
+    ['M(6) 3', 'Trash', 35, null, 'trash.example'],
     ['', 'Total', 1535, 1500, ''],
   ];
   const parsed = m.parseLegacyMonth(rows);
@@ -123,13 +137,33 @@ test('parseLegacyMonth parses older A:E bill rows', () => {
   assert.equal(parsed.bills[1].status, m.STATUS.NONE);
 });
 
+test('parseIncome reads dynamic earner headers and pay entries', () => {
+  const rows = [
+    [],
+    ['Income — 2026'],
+    ['Estimates'],
+    [],
+    ['Alex (biweekly)', null, null, null, null, 'Jordan (1st & 16th)'],
+    [], [], [],
+    ['Pay Date', 'Period', 'Expected', 'Actual Deposit', null, 'Pay Date', 'Period', 'Expected'],
+    [46030, 'Jan 08', 2500, null, null, 46023, '1-15 Jan', 1800],
+  ];
+  const parsed = m.parseIncome(rows);
+  assert.equal(parsed.primary.name, 'Alex');
+  assert.equal(parsed.primary.header, 'Alex (biweekly)');
+  assert.equal(parsed.primary.entries.length, 1);
+  assert.equal(parsed.secondary.name, 'Jordan');
+  assert.equal(parsed.secondary.header, 'Jordan (1st & 16th)');
+  assert.equal(parsed.secondary.entries.length, 1);
+});
+
 test('estimatePaySchedule generates biweekly and semi-monthly dates', () => {
-  const lastM = m.dateToSerial(2026, 11, 24);
-  const sched = m.estimatePaySchedule(2027, lastM, 3000, 1500);
-  assert.ok(sched.meinardo.length >= 25 && sched.meinardo.length <= 27);
-  assert.equal(sched.shanita.length, 24);
-  assert.equal(sched.meinardo[0].expected, 3000);
-  assert.equal(sched.shanita[0].expected, 1500);
+  const lastPrimary = m.dateToSerial(2026, 11, 24);
+  const sched = m.estimatePaySchedule(2027, lastPrimary, 3000, 1500);
+  assert.ok(sched.primary.length >= 25 && sched.primary.length <= 27);
+  assert.equal(sched.secondary.length, 24);
+  assert.equal(sched.primary[0].expected, 3000);
+  assert.equal(sched.secondary[0].expected, 1500);
 });
 
 test('dueUrgency flags overdue and due-soon unpaid bills in current month only', () => {

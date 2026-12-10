@@ -1,0 +1,21 @@
+# OS metadata
+.DS_Store
+Thumbs.db
+
+# Editor & IDE files
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Local environment & secrets (never commit)
+.env
+.env.*
+*.local
+*.pem
+*.key
+
+# Node / tooling
+node_modules/
+npm-debug.log*
+*.log

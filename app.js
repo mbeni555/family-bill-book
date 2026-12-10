@@ -11,15 +11,17 @@ const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Se
 const view = document.getElementById('view');
 const tabbar = document.getElementById('tabbar');
 const yearSelect = document.getElementById('year-select');
+const refreshBtn = document.getElementById('refresh-btn');
 const dlg = document.getElementById('dlg');
 const dlgBody = document.getElementById('dlg-body');
 const toastEl = document.getElementById('toast');
 
 const state = {
   email: null,
-  years: [],      // [{ year, id, title }]
+  years: [],      // [{ year, id, title, readOnly }]
   year: null,     // selected year
   data: null,     // loaded workbook for that year
+  cache: new Map(), // year -> { data, loadedAt }
   tab: 'home',
   monthIdx: null, // 0-11, the month shown on Home
   loadedAt: 0,
@@ -159,17 +161,57 @@ function closeDialog() {
 
 // ---------- data ----------
 
-async function reloadYear() {
+async function reloadYear({ fast = false } = {}) {
   const entry = state.years.find((y) => y.year === state.year);
   if (!entry) throw new Error('That year is not in your list.');
+  if (fast && !entry.readOnly) {
+    const targetMonth = state.year === new Date().getFullYear() ? new Date().getMonth() : 11;
+    const { data, loadRest } = await book.loadBookFast(entry.id, entry.year, targetMonth, { readOnly: false });
+    state.data = data;
+    state.loadedAt = Date.now();
+    state.cache.set(state.year, { data: state.data, loadedAt: state.loadedAt });
+    if (loadRest) {
+      const loadingYear = state.year;
+      loadRest().then(() => {
+        state.loadedAt = Date.now();
+        state.cache.set(loadingYear, { data, loadedAt: state.loadedAt });
+        if (state.year === loadingYear && !dlg.open) render();
+      }).catch(() => { /* background fill will retry on manual refresh */ });
+    }
+    return;
+  }
   state.data = await book.loadBook(entry.id, entry.year, { readOnly: !!entry.readOnly });
   state.loadedAt = Date.now();
+  state.cache.set(state.year, { data: state.data, loadedAt: state.loadedAt });
 }
 
-async function openYear(year) {
+async function reloadMonth(month) {
+  const fresh = await book.reloadSingleMonth(state.data.id, month);
+  const idx = state.data.months.findIndex((x) => x.month === month.month && x.year === month.year);
+  if (idx >= 0) state.data.months[idx] = fresh;
+  else state.data.months.push(fresh);
+  state.loadedAt = Date.now();
+  state.cache.set(state.year, { data: state.data, loadedAt: state.loadedAt });
+}
+
+async function reloadSetup() {
+  if (!state.data.setup) return;
+  state.data.setup = await book.reloadSetupOnly(state.data.id, state.data.setup.sheetId);
+  state.loadedAt = Date.now();
+  state.cache.set(state.year, { data: state.data, loadedAt: state.loadedAt });
+}
+
+async function openYear(year, { force = false, fast = false } = {}) {
   state.year = year;
   state.monthIdx = null;
-  await reloadYear();
+  const cached = !force && state.cache.get(year);
+  if (cached) {
+    state.data = cached.data;
+    state.loadedAt = cached.loadedAt;
+    render();
+    return;
+  }
+  await reloadYear({ fast });
   render();
 }
 
@@ -208,6 +250,7 @@ function defaultMonthIdx() {
 function renderSignIn(note = '') {
   tabbar.hidden = true;
   yearSelect.hidden = true;
+  refreshBtn.hidden = true;
   setView(card(`
     <h1>Family Bill Book</h1>
     <p class="muted">Sign in with your Google account to see and update your bills.</p>
@@ -220,6 +263,7 @@ function renderSignIn(note = '') {
 function renderError(msg) {
   tabbar.hidden = true;
   yearSelect.hidden = true;
+  refreshBtn.hidden = true;
   setView(card(`<p class="error">${esc(msg)}</p><button class="btn secondary" data-act="retry">Try again</button>`));
 }
 
@@ -228,7 +272,7 @@ async function startApp() {
   setView('<p class="muted center">Opening your bill book…</p>');
   try {
     state.years = await book.loadYearIndex(CONFIG.firstBookId, CONFIG.archiveBooks);
-    await openYear(state.years[state.years.length - 1].year);
+    await openYear(state.years[state.years.length - 1].year, { fast: true });
   } catch (e) {
     if (e instanceof auth.AuthError) return renderSignIn(e.message);
     return renderError(explain(e));
@@ -250,6 +294,7 @@ async function onSignIn() {
 function signOut() {
   auth.forget();
   localStorage.removeItem(LS_EMAIL);
+  state.cache.clear();
   Object.assign(state, { email: null, years: [], year: null, data: null, monthIdx: null, tab: 'home' });
   renderSignIn('You are signed out on this device.');
 }
@@ -262,6 +307,7 @@ function render() {
     b.classList.toggle('active', b.dataset.tab === state.tab);
   });
   yearSelect.hidden = state.years.length === 0;
+  refreshBtn.hidden = state.years.length === 0;
   yearSelect.innerHTML = state.years
     .map((y) => `<option value="${y.year}" ${y.year === state.year ? 'selected' : ''}>${y.year}</option>`)
     .join('');
@@ -384,7 +430,9 @@ function setupRow(b) {
 
 function renderBills() {
   const s = state.data.setup;
-  if (!s) return setView(card('This book has no Setup tab.'));
+  if (!s) return setView(card(state.data.readOnly
+    ? `${state.year} is an older archive book and doesn’t have a Setup tab.`
+    : 'This book has no Setup tab.'));
   let html = '<h1>Bills</h1><p class="muted small">Your master list. Changes apply to months created from now on. Monthly and AutoPay bills roll into new months. Off bills don’t.</p>';
   const logins = s.bills.filter((b) => m.looksLikeLogin(b.notes));
   if (logins.length) {
@@ -406,8 +454,11 @@ function renderBills() {
 }
 
 function renderIncome() {
+  if (state.data.partial) return setView('<p class="muted center">Loading income calendar…</p>');
   const inc = state.data.income;
-  if (!inc) return setView(card('This book has no Income tab.'));
+  if (!inc) return setView(card(state.data.readOnly
+    ? `${state.year} is an older archive book and doesn’t have a separate Income tab.`
+    : 'This book has no Income tab.'));
   const today = m.todaySerial();
   const rows = [
     ...inc.meinardo.map((r) => ({ ...r, who: 'Meinardo' })),
@@ -581,7 +632,7 @@ async function saveMonthBill(month, b, fd, opts = {}) {
   const ok = await run(async () => {
     if (b) await book.saveMonthRow(state.data, month, b.row, f);
     else await book.addMonthBill(state.data, month, f);
-    await reloadYear();
+    await reloadMonth(month);
   }, { doneMsg: 'Saved' });
   if (ok) {
     closeDialog();
@@ -594,7 +645,7 @@ async function removeMonthBill(month, b) {
   if (!confirm(`Remove “${b.bill}” from ${month.title}? Setup and other months aren’t changed.`)) return;
   const ok = await run(async () => {
     await book.deleteMonthRow(state.data, month, b.row);
-    await reloadYear();
+    await reloadMonth(month);
   }, { doneMsg: 'Removed' });
   if (ok) {
     closeDialog();
@@ -662,7 +713,7 @@ async function saveSetup(b, fd) {
   const ok = await run(async () => {
     if (b) await book.saveSetupBill(state.data, b.row, f);
     else await book.addSetupBill(state.data, f);
-    await reloadYear();
+    await reloadSetup();
   }, { doneMsg: 'Saved' });
   if (ok) {
     closeDialog();
@@ -806,6 +857,13 @@ function wire() {
 
   yearSelect.addEventListener('change', () => {
     run(() => openYear(Number(yearSelect.value)));
+  });
+
+  refreshBtn.addEventListener('click', () => {
+    run(async () => {
+      await reloadYear();
+      render();
+    }, { doneMsg: 'Refreshed' });
   });
 
   dlg.addEventListener('click', (e) => {

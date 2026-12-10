@@ -679,8 +679,10 @@ async function saveMonthBill(month, b, fd, opts = {}) {
     if (b && m.looksLikeLogin(b.notes) && !f.notes) f.notes = b.notes;
   }
   if (!f.bill) return setDlgError('Enter a bill name.');
-  // Entering a payment marks the bill paid unless you chose another status.
-  if ((f.paid ?? 0) > 0 && f.status === m.STATUS.NONE) f.status = m.STATUS.PAID;
+  // Entering a payment on an unpaid bill marks it paid unless another status was chosen.
+  // If the user explicitly changed status back to "–" (To pay), respect that choice.
+  const wasUnpaid = !b || (b.status === m.STATUS.NONE && (b.paid ?? 0) === 0);
+  if ((f.paid ?? 0) > 0 && f.status === m.STATUS.NONE && wasUnpaid) f.status = m.STATUS.PAID;
   const alsoSetup = Boolean(fd && fd.get('updateSetup') && opts.setupMatch);
   const ok = await run(async () => {
     if (b) await book.saveMonthRow(state.data, month, b.row, f);
@@ -991,6 +993,35 @@ function wire() {
   dlg.addEventListener('click', (e) => {
     if (e.target === dlg) closeDialog();
   });
+
+  // Swipe down on the top of a bottom-sheet dialog to dismiss it (iOS sheet feel).
+  let sheetDrag = null;
+  dlgBody.addEventListener('touchstart', (e) => {
+    if (e.touches.length !== 1 || dlgBody.scrollTop > 0) return;
+    sheetDrag = { y: e.touches[0].clientY, dy: 0 };
+    dlgBody.style.transition = 'none';
+  }, { passive: true });
+  dlgBody.addEventListener('touchmove', (e) => {
+    if (!sheetDrag || e.touches.length !== 1) return;
+    const dy = e.touches[0].clientY - sheetDrag.y;
+    if (dy > 0 && dlgBody.scrollTop <= 0) {
+      sheetDrag.dy = dy;
+      dlgBody.style.transform = `translateY(${dy}px)`;
+    }
+  }, { passive: true });
+  dlgBody.addEventListener('touchend', () => {
+    if (!sheetDrag) return;
+    const { dy } = sheetDrag;
+    sheetDrag = null;
+    dlgBody.style.transition = 'transform 0.2s ease';
+    if (dy > 80) {
+      dlgBody.style.transform = '';
+      dlgBody.style.transition = '';
+      closeDialog();
+    } else {
+      dlgBody.style.transform = '';
+    }
+  }, { passive: true });
 
   // Refresh when the phone or laptop comes back to this page.
   document.addEventListener('visibilitychange', async () => {

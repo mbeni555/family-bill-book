@@ -1,0 +1,133 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import * as m from '../model.js';
+
+test('parseMonthTitle and monthTitle', () => {
+  assert.deepEqual(m.parseMonthTitle('Jan 2026'), { month: 0, year: 2026 });
+  assert.deepEqual(m.parseMonthTitle('dec 2027'), { month: 11, year: 2027 });
+  assert.equal(m.parseMonthTitle('Setup'), null);
+  assert.equal(m.parseMonthTitle('Jan 25'), null);
+  assert.equal(m.monthTitle(2027, 0), 'Jan 2027');
+});
+
+test('parseLegacyMonthTitle handles older tab formats', () => {
+  assert.deepEqual(m.parseLegacyMonthTitle('Jan 25', 2025), { month: 0, year: 2025 });
+  assert.deepEqual(m.parseLegacyMonthTitle('June 25', 2025), { month: 5, year: 2025 });
+  assert.deepEqual(m.parseLegacyMonthTitle('Sept 25', 2025), { month: 8, year: 2025 });
+  assert.deepEqual(m.parseLegacyMonthTitle('Oct 2025', 2025), { month: 9, year: 2025 });
+  assert.deepEqual(m.parseLegacyMonthTitle("Jan'19", 2019), { month: 0, year: 2019 });
+  assert.equal(m.parseLegacyMonthTitle('Dashboard', 2025), null);
+});
+
+test('normalizeStatus maps variants cleanly', () => {
+  assert.equal(m.normalizeStatus('✓ Paid'), m.STATUS.PAID);
+  assert.equal(m.normalizeStatus('paid'), m.STATUS.PAID);
+  assert.equal(m.normalizeStatus('★ PaidOff'), m.STATUS.PAID_OFF);
+  assert.equal(m.normalizeStatus('pay off'), m.STATUS.PAID_OFF);
+  assert.equal(m.normalizeStatus('⏳ Pending'), m.STATUS.PENDING);
+  assert.equal(m.normalizeStatus('⟳ AutoPay'), m.STATUS.AUTOPAY);
+  assert.equal(m.normalizeStatus('–'), m.STATUS.NONE);
+  assert.equal(m.normalizeStatus(''), m.STATUS.NONE);
+});
+
+test('hyperlinks and login detection', () => {
+  assert.equal(m.parseHyperlink('=HYPERLINK("https://example.com/pay","example.com")'), 'https://example.com/pay');
+  assert.equal(m.parseHyperlink('https://example.com'), 'https://example.com');
+  assert.equal(m.hyperlinkFormula('https://www.example.com/pay'), '=HYPERLINK("https://www.example.com/pay","example.com")');
+  assert.equal(m.hyperlinkFormula(''), '');
+  assert.equal(m.looksLikeLogin('user@example.com / secret123'), true);
+  assert.equal(m.looksLikeLogin('Password: abc'), true);
+  assert.equal(m.looksLikeLogin('Auto ACH on the 4th'), false);
+});
+
+test('serial dates round-trip', () => {
+  const jan1 = m.dateToSerial(2026, 0, 1);
+  assert.equal(jan1, 46023);
+  const d = m.serialToDate(jan1);
+  assert.equal(d.getUTCFullYear(), 2026);
+  assert.equal(d.getUTCMonth(), 0);
+  assert.equal(d.getUTCDate(), 1);
+});
+
+test('parseSetup and planMonth roll-forward rules', () => {
+  const rows = [
+    [null],
+    ['Setup'],
+    [null],
+    [null],
+    ['Bill', 'Category', 'Due Day', 'Default Amt', 'Account', 'Website / URL', 'Active', 'Notes'],
+    ['Internet', 'Utilities', 10, 75, 'ISP', 'https://isp.example', 'AutoPay', ''],
+    ['Mortgage', 'Housing', 1, 2000, 'Bank', 'https://bank.example', 'Yes', 'Main'],
+    ['Old Gym', 'Subscriptions', 5, 40, '', '', 'No', 'Cancelled'],
+    ['Flexible Card', 'Credit Cards', null, 0, '', '', 'Yes', ''],
+  ];
+  const setup = m.parseSetup(rows);
+  assert.equal(setup.headerRow, 5);
+  assert.equal(setup.lastRow, 9);
+  assert.equal(setup.bills.length, 4);
+
+  const plan = m.planMonth(setup.bills);
+  assert.equal(plan.length, 3);
+  assert.equal(plan[0].bill, 'Mortgage');
+  assert.equal(plan[0].status, m.STATUS.NONE);
+  assert.equal(plan[1].bill, 'Internet');
+  assert.equal(plan[1].status, m.STATUS.AUTOPAY);
+  assert.equal(plan[2].bill, 'Flexible Card');
+  assert.equal(plan[2].amount, null);
+
+  const preview = m.previewPlan(setup.bills);
+  assert.deepEqual(preview, { added: 3, autopay: 1, skipped: 1 });
+});
+
+test('parseMonth, summarize, and groupBills', () => {
+  const rows = [
+    [], [], [], [],
+    ['Due', 'Bill', 'Amount', 'Paid', 'Status', 'Notes', 'Link', null, null],
+    [1, 'Mortgage', 2000, 2000, '✓ Paid', '', 'bank.example', null, 'Housing'],
+    [5, 'Power', 150, null, '⏳ Pending', '', '', null, 'Utilities'],
+    [15, 'Trash', 40, null, '–', '', '', null, 'Utilities'],
+    [],
+    [null, 'TOTALS', 2190, 2000],
+  ];
+  const formulas = [
+    [], [], [], [], [],
+    ['=HYPERLINK("https://bank.example","bank.example")'],
+    [], [], [], [],
+  ];
+  const parsed = m.parseMonth(rows, formulas);
+  assert.equal(parsed.totalsRow, 10);
+  assert.equal(parsed.emptyRow, 9);
+  assert.equal(parsed.bills.length, 3);
+  assert.equal(parsed.bills[0].url, 'https://bank.example');
+
+  const s = m.summarize(parsed.bills);
+  assert.deepEqual(s, { expected: 2190, paid: 2000, remaining: 190, pct: 91, done: 1, total: 3 });
+
+  const g = m.groupBills(parsed.bills);
+  assert.equal(g.toPay.length, 1);
+  assert.equal(g.pending.length, 1);
+  assert.equal(g.done.length, 1);
+});
+
+test('parseLegacyMonth parses older A:E bill rows', () => {
+  const rows = [
+    ['Due Date', 'Bill', 'Amount', 'Paid', 'Site'],
+    ['1', 'Mortgage', 1500, 1500, 'https://bank.example'],
+    ['M(6) 3', 'Trash', 35, null, 'gflenv.com'],
+    ['', 'Total', 1535, 1500, ''],
+  ];
+  const parsed = m.parseLegacyMonth(rows);
+  assert.equal(parsed.bills.length, 2);
+  assert.equal(parsed.bills[0].status, m.STATUS.PAID);
+  assert.equal(parsed.bills[1].due, 3);
+  assert.equal(parsed.bills[1].status, m.STATUS.NONE);
+});
+
+test('estimatePaySchedule generates biweekly and semi-monthly dates', () => {
+  const lastM = m.dateToSerial(2026, 11, 24);
+  const sched = m.estimatePaySchedule(2027, lastM, 3000, 1500);
+  assert.ok(sched.meinardo.length >= 25 && sched.meinardo.length <= 27);
+  assert.equal(sched.shanita.length, 24);
+  assert.equal(sched.meinardo[0].expected, 3000);
+  assert.equal(sched.shanita[0].expected, 1500);
+});

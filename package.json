@@ -1,0 +1,9 @@
+{
+  "name": "family-bill-book",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test tests/*.test.js",
+    "check": "for f in app.js auth.js book.js config.js model.js sheets.js; do node --check \"$f\" || exit 1; done"
+  }
+}

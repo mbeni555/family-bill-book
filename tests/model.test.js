@@ -131,3 +131,12 @@ test('estimatePaySchedule generates biweekly and semi-monthly dates', () => {
   assert.equal(sched.meinardo[0].expected, 3000);
   assert.equal(sched.shanita[0].expected, 1500);
 });
+
+test('dueUrgency flags overdue and due-soon unpaid bills in current month only', () => {
+  const now = new Date(2026, 11, 10); // Dec 10, 2026
+  assert.equal(m.dueUrgency({ due: 5, status: m.STATUS.NONE }, 2026, 11, now), 'overdue');
+  assert.equal(m.dueUrgency({ due: 12, status: m.STATUS.PENDING }, 2026, 11, now), 'soon');
+  assert.equal(m.dueUrgency({ due: 20, status: m.STATUS.NONE }, 2026, 11, now), null);
+  assert.equal(m.dueUrgency({ due: 5, status: m.STATUS.PAID }, 2026, 11, now), null);
+  assert.equal(m.dueUrgency({ due: 5, status: m.STATUS.NONE }, 2026, 10, now), null);
+});

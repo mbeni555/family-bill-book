@@ -283,6 +283,24 @@ a { color: var(--brand); }
   text-decoration: none;
   margin-top: 2px;
 }
+.yoy-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 22px 4px 8px;
+}
+.yoy-head h2 { margin: 0; }
+.yoy-select {
+  font: inherit;
+  font-size: 0.85rem;
+  font-weight: 600;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink);
+}
 @media (prefers-color-scheme: dark) {
   .pill[data-st="pending"] { background: #4a3a12; color: #fbd98a; }
   .pill[data-st="paid"] { background: #15351f; color: #9fe0b4; }

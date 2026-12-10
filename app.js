@@ -22,6 +22,7 @@ const state = {
   year: null,     // selected year
   data: null,     // loaded workbook for that year
   cache: new Map(), // year -> { data, loadedAt }
+  compareYear: null,
   tab: 'home',
   monthIdx: null, // 0-11, the month shown on Home
   loadedAt: 0,
@@ -204,6 +205,7 @@ async function reloadSetup() {
 async function openYear(year, { force = false, fast = false } = {}) {
   state.year = year;
   state.monthIdx = null;
+  if (state.compareYear === year) state.compareYear = null;
   const cached = !force && state.cache.get(year);
   if (cached) {
     state.data = cached.data;
@@ -517,6 +519,42 @@ function renderYear() {
     <tfoot><tr><td>Total</td><td>${money(all.expected)}</td><td>${money(all.paid)}</td>
     <td>${money(all.remaining)}</td><td>${all.pct == null ? '—' : `${all.pct}%`}</td></tr></tfoot>
     </table></div>`, 'flush');
+
+  // Year-over-Year comparison (when another year exists in the dropdown)
+  const otherYears = state.years.filter((y) => y.year !== state.year);
+  if (otherYears.length) {
+    const opts = ['<option value="">Choose a year…</option>', ...otherYears.map((y) => `<option value="${y.year}" ${y.year === state.compareYear ? 'selected' : ''}>${y.year}</option>`)].join('');
+    html += `<div class="yoy-head"><h2>Compare with another year</h2><select class="yoy-select" data-yoy aria-label="Compare with year">${opts}</select></div>`;
+    if (state.compareYear) {
+      const cmp = state.cache.get(state.compareYear);
+      if (!cmp) {
+        html += card(`<p class="muted center">Loading ${state.compareYear}…</p>`);
+      } else {
+        const cmpMonths = cmp.data.months.filter((x) => x.year === state.compareYear);
+        let sumA = 0;
+        let sumB = 0;
+        const yoyRows = Array.from({ length: 12 }, (_, i) => {
+          const a = months.find((x) => x.month === i);
+          const b = cmpMonths.find((x) => x.month === i);
+          const pa = a ? m.summarize(a.bills).paid : null;
+          const pb = b ? m.summarize(b.bills).paid : null;
+          if (pa != null) sumA += pa;
+          if (pb != null) sumB += pb;
+          const diff = pa != null && pb != null ? m.round2(pa - pb) : null;
+          const cls = diff == null ? '' : (diff <= 0 ? 'good' : 'error');
+          const diffTxt = diff == null ? '—' : `${diff > 0 ? '+' : ''}${money(diff)}`;
+          return `<tr><td>${MONTH_NAMES[i]}</td><td>${money(pa)}</td><td>${money(pb)}</td><td class="${cls}">${diffTxt}</td></tr>`;
+        }).join('');
+        const totDiff = m.round2(sumA - sumB);
+        const totCls = totDiff <= 0 ? 'good' : 'error';
+        html += card(`<div class="scroll"><table class="table">
+          <thead><tr><th>Month</th><th>${state.year} Paid</th><th>${state.compareYear} Paid</th><th>Diff</th></tr></thead>
+          <tbody>${yoyRows}</tbody>
+          <tfoot><tr><td>Total</td><td>${money(m.round2(sumA))}</td><td>${money(m.round2(sumB))}</td><td class="${totCls}">${totDiff > 0 ? '+' : ''}${money(totDiff)}</td></tr></tfoot>
+          </table></div>`, 'flush');
+      }
+    }
+  }
 
   // Bill-by-month grid (like the Annual tab)
   const names = new Map();
@@ -897,6 +935,39 @@ function wire() {
       });
     }
   });
+
+  view.addEventListener('change', (e) => {
+    const sel = e.target.closest('select[data-yoy]');
+    if (!sel) return;
+    const yr = sel.value ? Number(sel.value) : null;
+    state.compareYear = yr;
+    if (!yr) return render();
+    if (state.cache.has(yr)) return render();
+    render();
+    const entry = state.years.find((y) => y.year === yr);
+    if (!entry) return undefined;
+    return run(async () => {
+      const loaded = await book.loadBook(entry.id, entry.year, { readOnly: !!entry.readOnly });
+      state.cache.set(yr, { data: loaded, loadedAt: Date.now() });
+      render();
+    });
+  });
+
+  // Left/right swipe between months on Home (phones/tablets).
+  let touchStart = null;
+  view.addEventListener('touchstart', (e) => {
+    if (state.tab !== 'home' || dlg.open || e.touches.length !== 1) return;
+    touchStart = { x: e.touches[0].clientX, y: e.touches[0].clientY };
+  }, { passive: true });
+  view.addEventListener('touchend', (e) => {
+    if (!touchStart || state.tab !== 'home' || dlg.open || e.changedTouches.length !== 1) return;
+    const dx = e.changedTouches[0].clientX - touchStart.x;
+    const dy = e.changedTouches[0].clientY - touchStart.y;
+    touchStart = null;
+    if (Math.abs(dx) > 65 && Math.abs(dx) > Math.abs(dy) * 1.6) {
+      shiftMonth(dx < 0 ? 1 : -1);
+    }
+  }, { passive: true });
 
   tabbar.addEventListener('click', (e) => {
     const btn = e.target.closest('button[data-tab]');

@@ -19,30 +19,55 @@ function requireTotals(month) {
 
 // ---------- loading ----------
 
-// The list of year books, from the App tab in the first book (or just that book if no App tab yet).
-export async function loadYearIndex(firstId) {
+// The list of year books, from the App tab in the first book (or just that book if no App tab yet),
+// plus any older read-only archive books configured in config.js.
+export async function loadYearIndex(firstId, archiveBooks = []) {
   const first = await api.getBook(firstId);
+  let active = [];
   if (first.sheets.some((s) => s.title === m.APP_TAB)) {
     const [rows] = await api.batchGetValues(firstId, [`${q(m.APP_TAB)}!A1:C100`]);
-    const list = rows
+    active = rows
       .slice(1)
-      .map((r) => ({ year: m.num(r[0]), id: m.text(r[1]), title: m.text(r[2]) }))
+      .map((r) => ({ year: m.num(r[0]), id: m.text(r[1]), title: m.text(r[2]), readOnly: false }))
       .filter((y) => y.year && y.id);
-    if (list.length) return list.sort((a, b) => a.year - b.year);
   }
-  const years = first.sheets
-    .map((s) => m.parseMonthTitle(s.title))
-    .filter(Boolean)
-    .map((p) => p.year);
-  const counts = {};
-  years.forEach((y) => { counts[y] = (counts[y] || 0) + 1; });
-  const best = Object.keys(counts).sort((a, b) => counts[b] - counts[a])[0];
-  return [{ year: best ? Number(best) : new Date().getFullYear(), id: firstId, title: first.title }];
+  if (!active.length) {
+    const years = first.sheets
+      .map((s) => m.parseMonthTitle(s.title))
+      .filter(Boolean)
+      .map((p) => p.year);
+    const counts = {};
+    years.forEach((y) => { counts[y] = (counts[y] || 0) + 1; });
+    const best = Object.keys(counts).sort((a, b) => counts[b] - counts[a])[0];
+    active = [{ year: best ? Number(best) : new Date().getFullYear(), id: firstId, title: first.title, readOnly: false }];
+  }
+  const seen = new Set(active.map((y) => y.year));
+  const archives = (archiveBooks || [])
+    .filter((a) => a && a.year && a.id && !seen.has(a.year))
+    .map((a) => ({ year: a.year, id: a.id, title: a.title || `${a.year} Bill Book`, readOnly: true }));
+  return [...archives, ...active].sort((a, b) => a.year - b.year);
 }
 
 // Everything the screens need for one year's book, in as few requests as possible.
-export async function loadBook(id, year) {
+export async function loadBook(id, year, { readOnly = false } = {}) {
   const info = await api.getBook(id);
+  if (readOnly) {
+    const monthSheets = info.sheets
+      .map((s) => ({ s, p: m.parseLegacyMonthTitle(s.title, year) }))
+      .filter((x) => x.p && x.p.year === year)
+      .sort((a, b) => a.p.month - b.p.month);
+    const ranges = monthSheets.map((x) => `${q(x.s.title)}!A1:E200`);
+    const values = await api.batchGetValues(id, ranges, 'UNFORMATTED_VALUE');
+    const months = monthSheets.map((x, k) => ({
+      title: x.s.title,
+      sheetId: x.s.sheetId,
+      index: x.s.index,
+      year: x.p.year,
+      month: x.p.month,
+      ...m.parseLegacyMonth(values[k]),
+    }));
+    return { id, title: info.title, year, readOnly: true, sheets: info.sheets, months, setup: null, income: null };
+  }
   const byTitle = new Map(info.sheets.map((s) => [s.title, s]));
   const monthSheets = info.sheets
     .filter((s) => {
@@ -77,7 +102,7 @@ export async function loadBook(id, year) {
   });
   const setup = setupSheet ? { sheetId: setupSheet.sheetId, ...m.parseSetup(values[n]) } : null;
   const income = incomeSheet ? m.parseIncome(values[n + (setupSheet ? 1 : 0)]) : null;
-  return { id, title: info.title, year, sheets: info.sheets, months, setup, income };
+  return { id, title: info.title, year, readOnly: false, sheets: info.sheets, months, setup, income };
 }
 
 // ---------- editing a month ----------

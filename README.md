@@ -19,14 +19,14 @@ Built with zero runtime dependencies and no backend server so it can be hosted f
 
 ## Security & Privacy Model
 
-Because this repository is **public** and hosted on **GitHub Pages**, it is designed so that **no financial data, personal emails, names, secrets, or spreadsheet IDs live in the repository**:
+Because this repository is **public** and hosted on **GitHub Pages**, it is designed so that **no financial data, personal emails, names, or secrets live in the repository**:
 
 | Layer | Protection |
 | --- | --- |
 | **Google Drive Permissions (Primary Lock)** | Every spreadsheet (current + historical archives) is set to **Restricted**—shared only with your family's Google accounts. Without Drive access, Google's API returns `403`. |
 | **Google Cloud OAuth Testing Mode (Server-Side Lock)** | Keeping the OAuth consent screen in **Testing** mode with only your family accounts listed as **Test Users** prevents anyone else from obtaining an OAuth token. |
 | **Hashed Email Check (UI Defense-in-Depth)** | `config.js` stores only optional **SHA-256 hashes** of allowed email addresses (never plaintext emails). |
-| **Zero Spreadsheet IDs in Repo** | Each device connects once by pasting your main Google Sheet URL/ID (or tapping a private `#book=<ID>` setup link, which is immediately stripped from the URL bar). Multi-year links, read-only archives, and partner share emails live inside the private sheet's hidden `App` tab. |
+| **Flexible Book Configuration** | `firstBookId` and `archiveBooks` can be set in `config.js` for zero-setup family sign-in (safe as long as all Drive files are **Restricted**), or left blank so each device connects via a one-time URL/`#book=<ID>` link and loads archives from the private hidden `App` tab. |
 | **In-Memory OAuth Tokens** | Access tokens are stored strictly in JavaScript memory—never in `localStorage`, `sessionStorage`, or cookies. Signing out clears the saved email and spreadsheet ID from `localStorage`. |
 | **Strict Browser Policies** | `index.html` enforces a strict Content Security Policy (`script-src 'self' https://accounts.google.com/gsi/client`), `Referrer-Policy: no-referrer`, and `rel="noopener noreferrer"` on external links. |
 | **Sheets Formula Injection Guard** | All text written to Google Sheets is sanitized against leading formula characters (`=`, `+`, `-`, `@`), and hyperlink URLs are restricted to `http://` and `https://`. |
@@ -95,7 +95,7 @@ Update [config.js](config.js):
   printf '%s' 'you@gmail.com' | shasum -a 256
   ```
 
-- Keep `firstBookId: ''` and `archiveBooks: []` so no spreadsheet IDs are published in the repository.
+- Set `firstBookId` (and optional `archiveBooks`) for zero-setup sign-in—making sure every referenced Google Sheet is set to **Restricted** in Google Drive—or leave both blank to connect each device once via URL / `#book=<ID>` and store archives in the hidden `App` tab.
 
 ### 4. Deploy to GitHub Pages
 
@@ -104,8 +104,8 @@ Update [config.js](config.js):
 
 ### 5. Connect Phones & Add to Home Screen
 
-1. Open your GitHub Pages URL, tap **Sign in with Google**, and paste your current year's Google Sheet URL (or ID) once.
-2. To connect a second device (like your spouse's phone) without typing an ID, open **Account → Copy device setup link** and send the link privately (e.g. via Messages/AirDrop). Opening that link saves the sheet ID locally and immediately removes it from the URL.
+1. Open your GitHub Pages URL and tap **Sign in with Google**.
+2. *(Only if `firstBookId` is left blank in `config.js`)*: Paste your current year's Google Sheet URL once, then use **Account → Copy device setup link** to connect additional family devices in one tap.
 3. On iPhone Safari, tap **Share → Add to Home Screen** for a full-screen app experience.
 
 ---

@@ -85,6 +85,20 @@ a { color: var(--brand); }
   border-bottom: 1px solid var(--line);
 }
 .brand { font-weight: 700; font-size: 1.05rem; color: var(--brand); }
+.topbar-actions { display: flex; align-items: center; gap: 8px; }
+.icon-sm {
+  appearance: none;
+  width: 34px;
+  height: 34px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 1.05rem;
+  line-height: 1;
+  cursor: pointer;
+}
+.icon-sm:active { background: var(--brand-soft); }
 #year-select {
   font: inherit;
   font-weight: 600;
@@ -222,6 +236,71 @@ a { color: var(--brand); }
 .pill[data-active="AutoPay"] { background: #ebe1ff; color: #56309a; }
 .pill[data-active="No"] { background: var(--line); color: var(--muted); }
 .pill[data-active="Yes"] { background: #d7f0df; color: #14572a; }
+.badge {
+  display: inline-block;
+  font-size: 0.7rem;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 6px;
+  margin-left: 6px;
+  vertical-align: middle;
+}
+.badge.overdue { background: #fde2e0; color: #9e1c14; }
+.badge.soon { background: #fde9b8; color: #7a4a00; }
+@media (prefers-color-scheme: dark) {
+  .badge.overdue { background: #4d1916; color: #ffaaa3; }
+  .badge.soon { background: #4a3a12; color: #fbd98a; }
+}
+.search {
+  appearance: none;
+  width: 100%;
+  font: inherit;
+  font-size: 16px;
+  padding: 10px 14px;
+  margin: 8px 0 6px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink);
+}
+.search:focus { outline: 2px solid var(--brand); border-color: transparent; }
+.check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.9rem;
+  color: var(--ink);
+  padding: 4px 0;
+  cursor: pointer;
+}
+.check input { width: 18px; height: 18px; accent-color: var(--brand); }
+.open-site {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 0.85rem;
+  font-weight: 600;
+  text-decoration: none;
+  margin-top: 2px;
+}
+.yoy-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 22px 4px 8px;
+}
+.yoy-head h2 { margin: 0; }
+.yoy-select {
+  font: inherit;
+  font-size: 0.85rem;
+  font-weight: 600;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink);
+}
 @media (prefers-color-scheme: dark) {
   .pill[data-st="pending"] { background: #4a3a12; color: #fbd98a; }
   .pill[data-st="paid"] { background: #15351f; color: #9fe0b4; }
@@ -386,6 +465,36 @@ dialog.sheet::backdrop { background: rgba(10, 16, 14, 0.45); }
 .toast.error { background: var(--bad); color: #fff; }
 @media (prefers-color-scheme: dark) {
   .toast.error { color: #1a0d0b; }
+}
+
+/* ---------- unfolded foldable / small tablet (e.g. iPhone Duo unfolded) ---------- */
+@media (min-width: 700px) and (max-width: 899px) {
+  .view { max-width: 760px; padding: 8px 24px 32px; }
+  .tabbar {
+    left: 50%;
+    right: auto;
+    transform: translateX(-50%);
+    bottom: max(12px, env(safe-area-inset-bottom));
+    width: min(460px, calc(100% - 32px));
+    height: 60px;
+    padding-bottom: 0;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    box-shadow: 0 6px 24px rgba(0, 0, 0, 0.12);
+  }
+  body { padding-bottom: calc(84px + env(safe-area-inset-bottom)); }
+  .toast { bottom: calc(84px + env(safe-area-inset-bottom)); }
+  dialog.sheet { margin: auto; max-width: 520px; }
+  #dlg-body { border-radius: 20px; max-height: 86vh; padding: 16px 22px 22px; }
+  #dlg-body::before { display: none; }
+}
+
+/* Fold-aware: if the browser exposes dual viewport segments (hinge), keep dialogs on one pane. */
+@media (horizontal-viewport-segments: 2) {
+  dialog.sheet {
+    margin: auto env(viewport-segment-left 1 0, 24px) auto 16px;
+    max-width: calc(env(viewport-segment-width 0 0, 48vw) - 32px);
+  }
 }
 
 /* ---------- wider screens: sidebar + centered dialog ---------- */

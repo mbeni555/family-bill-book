@@ -11,15 +11,18 @@ const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Se
 const view = document.getElementById('view');
 const tabbar = document.getElementById('tabbar');
 const yearSelect = document.getElementById('year-select');
+const refreshBtn = document.getElementById('refresh-btn');
 const dlg = document.getElementById('dlg');
 const dlgBody = document.getElementById('dlg-body');
 const toastEl = document.getElementById('toast');
 
 const state = {
   email: null,
-  years: [],      // [{ year, id, title }]
+  years: [],      // [{ year, id, title, readOnly }]
   year: null,     // selected year
   data: null,     // loaded workbook for that year
+  cache: new Map(), // year -> { data, loadedAt }
+  compareYear: null,
   tab: 'home',
   monthIdx: null, // 0-11, the month shown on Home
   loadedAt: 0,
@@ -159,17 +162,58 @@ function closeDialog() {
 
 // ---------- data ----------
 
-async function reloadYear() {
+async function reloadYear({ fast = false } = {}) {
   const entry = state.years.find((y) => y.year === state.year);
   if (!entry) throw new Error('That year is not in your list.');
+  if (fast && !entry.readOnly) {
+    const targetMonth = state.year === new Date().getFullYear() ? new Date().getMonth() : 11;
+    const { data, loadRest } = await book.loadBookFast(entry.id, entry.year, targetMonth, { readOnly: false });
+    state.data = data;
+    state.loadedAt = Date.now();
+    state.cache.set(state.year, { data: state.data, loadedAt: state.loadedAt });
+    if (loadRest) {
+      const loadingYear = state.year;
+      loadRest().then(() => {
+        state.loadedAt = Date.now();
+        state.cache.set(loadingYear, { data, loadedAt: state.loadedAt });
+        if (state.year === loadingYear && !dlg.open) render();
+      }).catch(() => { /* background fill will retry on manual refresh */ });
+    }
+    return;
+  }
   state.data = await book.loadBook(entry.id, entry.year, { readOnly: !!entry.readOnly });
   state.loadedAt = Date.now();
+  state.cache.set(state.year, { data: state.data, loadedAt: state.loadedAt });
 }
 
-async function openYear(year) {
+async function reloadMonth(month) {
+  const fresh = await book.reloadSingleMonth(state.data.id, month);
+  const idx = state.data.months.findIndex((x) => x.month === month.month && x.year === month.year);
+  if (idx >= 0) state.data.months[idx] = fresh;
+  else state.data.months.push(fresh);
+  state.loadedAt = Date.now();
+  state.cache.set(state.year, { data: state.data, loadedAt: state.loadedAt });
+}
+
+async function reloadSetup() {
+  if (!state.data.setup) return;
+  state.data.setup = await book.reloadSetupOnly(state.data.id, state.data.setup.sheetId);
+  state.loadedAt = Date.now();
+  state.cache.set(state.year, { data: state.data, loadedAt: state.loadedAt });
+}
+
+async function openYear(year, { force = false, fast = false } = {}) {
   state.year = year;
   state.monthIdx = null;
-  await reloadYear();
+  if (state.compareYear === year) state.compareYear = null;
+  const cached = !force && state.cache.get(year);
+  if (cached) {
+    state.data = cached.data;
+    state.loadedAt = cached.loadedAt;
+    render();
+    return;
+  }
+  await reloadYear({ fast });
   render();
 }
 
@@ -208,6 +252,7 @@ function defaultMonthIdx() {
 function renderSignIn(note = '') {
   tabbar.hidden = true;
   yearSelect.hidden = true;
+  refreshBtn.hidden = true;
   setView(card(`
     <h1>Family Bill Book</h1>
     <p class="muted">Sign in with your Google account to see and update your bills.</p>
@@ -220,6 +265,7 @@ function renderSignIn(note = '') {
 function renderError(msg) {
   tabbar.hidden = true;
   yearSelect.hidden = true;
+  refreshBtn.hidden = true;
   setView(card(`<p class="error">${esc(msg)}</p><button class="btn secondary" data-act="retry">Try again</button>`));
 }
 
@@ -228,7 +274,7 @@ async function startApp() {
   setView('<p class="muted center">Opening your bill book…</p>');
   try {
     state.years = await book.loadYearIndex(CONFIG.firstBookId, CONFIG.archiveBooks);
-    await openYear(state.years[state.years.length - 1].year);
+    await openYear(state.years[state.years.length - 1].year, { fast: true });
   } catch (e) {
     if (e instanceof auth.AuthError) return renderSignIn(e.message);
     return renderError(explain(e));
@@ -250,6 +296,7 @@ async function onSignIn() {
 function signOut() {
   auth.forget();
   localStorage.removeItem(LS_EMAIL);
+  state.cache.clear();
   Object.assign(state, { email: null, years: [], year: null, data: null, monthIdx: null, tab: 'home' });
   renderSignIn('You are signed out on this device.');
 }
@@ -262,6 +309,7 @@ function render() {
     b.classList.toggle('active', b.dataset.tab === state.tab);
   });
   yearSelect.hidden = state.years.length === 0;
+  refreshBtn.hidden = state.years.length === 0;
   yearSelect.innerHTML = state.years
     .map((y) => `<option value="${y.year}" ${y.year === state.year ? 'selected' : ''}>${y.year}</option>`)
     .join('');
@@ -278,23 +326,27 @@ function stKey(status) {
   return STATUS_KEYS[status] || 'none';
 }
 
-function billSub(b) {
+function billSub(b, year, monthIdx) {
   const parts = [b.due ? `Due ${ordinal(b.due)}` : 'No due day'];
   if (b.paid != null && b.paid !== 0) parts.push(`Paid ${money(b.paid)}`);
-  return parts.map(esc).join(' · ');
+  const urg = m.dueUrgency(b, year, monthIdx);
+  const badge = urg === 'overdue'
+    ? '<span class="badge overdue">Overdue</span>'
+    : (urg === 'soon' ? '<span class="badge soon">Due soon</span>' : '');
+  return parts.map(esc).join(' · ') + badge;
 }
 
 function billList(items, readOnly = false) {
   return `<section class="card list">${items.map((b) => (readOnly
     ? `<div class="row static">
         <span class="dot" data-cat="${esc(b.category || 'Other')}"></span>
-        <span class="grow"><strong>${esc(b.bill)}</strong><small>${billSub(b)}</small></span>
+        <span class="grow"><strong>${esc(b.bill)}</strong><small>${billSub(b, state.year, state.monthIdx)}</small></span>
         <span class="amt">${b.amount ? money(b.amount) : '—'}</span>
         <span class="pill" data-st="${stKey(b.status)}">${esc(STATUS_LABELS[b.status] || 'To pay')}</span>
       </div>`
     : `<button class="row" data-act="edit-month-bill" data-row="${b.row}">
         <span class="dot" data-cat="${esc(b.category || 'Other')}"></span>
-        <span class="grow"><strong>${esc(b.bill)}</strong><small>${billSub(b)}</small></span>
+        <span class="grow"><strong>${esc(b.bill)}</strong><small>${billSub(b, state.year, state.monthIdx)}</small></span>
         <span class="amt">${b.amount ? money(b.amount) : '—'}</span>
         <span class="pill" data-st="${stKey(b.status)}">${esc(STATUS_LABELS[b.status] || 'To pay')}</span>
       </button>`)).join('')}</section>`;
@@ -376,7 +428,7 @@ function setupRow(b) {
     b.defaultAmount ? money(b.defaultAmount) : null,
   ].filter(Boolean).map(esc).join(' · ');
   return `
-    <button class="row" data-act="edit-setup" data-row="${b.row}">
+    <button class="row" data-act="edit-setup" data-row="${b.row}" data-search="${esc(b.bill.toLowerCase())} ${esc((b.category || '').toLowerCase())}">
       <span class="grow"><strong>${esc(b.bill)}</strong><small>${sub}</small></span>
       <span class="pill" data-active="${esc(b.active)}">${esc(activeLabel)}</span>
     </button>`;
@@ -384,8 +436,11 @@ function setupRow(b) {
 
 function renderBills() {
   const s = state.data.setup;
-  if (!s) return setView(card('This book has no Setup tab.'));
+  if (!s) return setView(card(state.data.readOnly
+    ? `${state.year} is an older archive book and doesn’t have a Setup tab.`
+    : 'This book has no Setup tab.'));
   let html = '<h1>Bills</h1><p class="muted small">Your master list. Changes apply to months created from now on. Monthly and AutoPay bills roll into new months. Off bills don’t.</p>';
+  html += '<input type="search" class="search" data-filter="bills" placeholder="Filter bills by name or category…" aria-label="Filter bills" />';
   const logins = s.bills.filter((b) => m.looksLikeLogin(b.notes));
   if (logins.length) {
     html += card(`<div class="grow"><strong>Move logins out of this sheet</strong>
@@ -398,16 +453,19 @@ function renderBills() {
   });
   for (const [cat, items] of groups) {
     if (!items.length) continue;
-    html += `<h2><span class="dot" data-cat="${esc(cat)}"></span>${esc(cat)}</h2>
-      <section class="card list">${items.map(setupRow).join('')}</section>`;
+    html += `<div class="cat-group"><h2><span class="dot" data-cat="${esc(cat)}"></span>${esc(cat)}</h2>
+      <section class="card list">${items.map(setupRow).join('')}</section></div>`;
   }
   html += '<button class="btn secondary block" data-act="add-setup">+ Add a bill to Setup</button>';
   return setView(html);
 }
 
 function renderIncome() {
+  if (state.data.partial) return setView('<p class="muted center">Loading income calendar…</p>');
   const inc = state.data.income;
-  if (!inc) return setView(card('This book has no Income tab.'));
+  if (!inc) return setView(card(state.data.readOnly
+    ? `${state.year} is an older archive book and doesn’t have a separate Income tab.`
+    : 'This book has no Income tab.'));
   const today = m.todaySerial();
   const rows = [
     ...inc.meinardo.map((r) => ({ ...r, who: 'Meinardo' })),
@@ -462,6 +520,42 @@ function renderYear() {
     <td>${money(all.remaining)}</td><td>${all.pct == null ? '—' : `${all.pct}%`}</td></tr></tfoot>
     </table></div>`, 'flush');
 
+  // Year-over-Year comparison (when another year exists in the dropdown)
+  const otherYears = state.years.filter((y) => y.year !== state.year);
+  if (otherYears.length) {
+    const opts = ['<option value="">Choose a year…</option>', ...otherYears.map((y) => `<option value="${y.year}" ${y.year === state.compareYear ? 'selected' : ''}>${y.year}</option>`)].join('');
+    html += `<div class="yoy-head"><h2>Compare with another year</h2><select class="yoy-select" data-yoy aria-label="Compare with year">${opts}</select></div>`;
+    if (state.compareYear) {
+      const cmp = state.cache.get(state.compareYear);
+      if (!cmp) {
+        html += card(`<p class="muted center">Loading ${state.compareYear}…</p>`);
+      } else {
+        const cmpMonths = cmp.data.months.filter((x) => x.year === state.compareYear);
+        let sumA = 0;
+        let sumB = 0;
+        const yoyRows = Array.from({ length: 12 }, (_, i) => {
+          const a = months.find((x) => x.month === i);
+          const b = cmpMonths.find((x) => x.month === i);
+          const pa = a ? m.summarize(a.bills).paid : null;
+          const pb = b ? m.summarize(b.bills).paid : null;
+          if (pa != null) sumA += pa;
+          if (pb != null) sumB += pb;
+          const diff = pa != null && pb != null ? m.round2(pa - pb) : null;
+          const cls = diff == null ? '' : (diff <= 0 ? 'good' : 'error');
+          const diffTxt = diff == null ? '—' : `${diff > 0 ? '+' : ''}${money(diff)}`;
+          return `<tr><td>${MONTH_NAMES[i]}</td><td>${money(pa)}</td><td>${money(pb)}</td><td class="${cls}">${diffTxt}</td></tr>`;
+        }).join('');
+        const totDiff = m.round2(sumA - sumB);
+        const totCls = totDiff <= 0 ? 'good' : 'error';
+        html += card(`<div class="scroll"><table class="table">
+          <thead><tr><th>Month</th><th>${state.year} Paid</th><th>${state.compareYear} Paid</th><th>Diff</th></tr></thead>
+          <tbody>${yoyRows}</tbody>
+          <tfoot><tr><td>Total</td><td>${money(m.round2(sumA))}</td><td>${money(m.round2(sumB))}</td><td class="${totCls}">${totDiff > 0 ? '+' : ''}${money(totDiff)}</td></tr></tfoot>
+          </table></div>`, 'flush');
+      }
+    }
+  }
+
   // Bill-by-month grid (like the Annual tab)
   const names = new Map();
   months.forEach((mo) => mo.bills.forEach((b) => {
@@ -472,8 +566,10 @@ function renderYear() {
   }));
   if (names.size) {
     const head = MONTH_NAMES.map((n) => `<th>${n}</th>`).join('');
-    const body = [...names.values()].map((r) => `<tr><td>${esc(r.name)}</td>${r.paid.map((v) => `<td>${v == null ? '' : v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>`).join('')}</tr>`).join('');
-    html += `<h2>Paid by bill</h2>${card(`<div class="scroll"><table class="table grid"><thead><tr><th>Bill</th>${head}</tr></thead><tbody>${body}</tbody></table></div>`, 'flush')}`;
+    const body = [...names.values()].map((r) => `<tr data-search="${esc(r.name.toLowerCase())}"><td>${esc(r.name)}</td>${r.paid.map((v) => `<td>${v == null ? '' : v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>`).join('')}</tr>`).join('');
+    html += `<h2>Paid by bill</h2>
+      <input type="search" class="search" data-filter="year" placeholder="Filter bills in table…" aria-label="Filter bills" />
+      ${card(`<div class="scroll"><table class="table grid"><thead><tr><th>Bill</th>${head}</tr></thead><tbody>${body}</tbody></table></div>`, 'flush')}`;
   }
   return setView(html);
 }
@@ -506,9 +602,15 @@ function openMonthBill(row) {
   if (!month) return;
   const b = row ? month.bills.find((x) => x.row === row) : null;
   const v = b || { due: null, bill: '', amount: null, paid: null, status: m.STATUS.NONE, notes: '', url: '', category: 'Other' };
+  const setupMatch = b && state.data.setup
+    ? state.data.setup.bills.find((s) => s.bill.toLowerCase() === b.bill.toLowerCase())
+    : null;
+  const siteLink = isWebUrl(v.url)
+    ? `<a class="open-site" href="${esc(v.url)}" target="_blank" rel="noopener">Open payment site ↗</a>`
+    : '';
   openDialog(`
     <h2>${b ? 'Edit bill' : 'Add a one-time bill'}</h2>
-    <p class="muted small">${esc(month.title)} only. Setup isn’t changed.</p>
+    <p class="muted small">${esc(month.title)} only.${setupMatch ? '' : ' Setup isn’t changed.'}</p>
     <form class="form">
       ${field('Bill', `<input name="bill" required value="${esc(v.bill)}" placeholder="e.g. Kidswalk Camp" />`)}
       <div class="two">
@@ -521,7 +623,8 @@ function openMonthBill(row) {
       </div>
       ${field('Status', selectHtml('status', m.STATUS_LIST, v.status))}
       ${field('Notes', loginNotesField(v.notes))}
-      ${field('Payment website', `<input name="url" type="url" inputmode="url" placeholder="https://" value="${esc(v.url)}" />`)}
+      ${field('Payment website', `<input name="url" type="url" inputmode="url" placeholder="https://" value="${esc(v.url)}" />${siteLink}`)}
+      ${setupMatch ? '<label class="check"><input type="checkbox" name="updateSetup" /><span>Also update due day, amount, category &amp; website in Setup</span></label>' : ''}
       <p class="error" id="dlg-error" hidden></p>
       <div class="actions">
         ${b && b.amount ? '<button type="button" class="btn secondary" data-dlg="payFull">Mark paid in full</button>' : ''}
@@ -531,7 +634,7 @@ function openMonthBill(row) {
         <button type="submit" class="btn primary">Save</button>
       </div>
     </form>`, {
-    submit: (fd) => saveMonthBill(month, b, fd),
+    submit: (fd) => saveMonthBill(month, b, fd, { setupMatch }),
     payFull: () => saveMonthBill(month, b, null, { payFull: true }),
     remove: () => removeMonthBill(month, b),
   });
@@ -578,11 +681,26 @@ async function saveMonthBill(month, b, fd, opts = {}) {
   if (!f.bill) return setDlgError('Enter a bill name.');
   // Entering a payment marks the bill paid unless you chose another status.
   if ((f.paid ?? 0) > 0 && f.status === m.STATUS.NONE) f.status = m.STATUS.PAID;
+  const alsoSetup = Boolean(fd && fd.get('updateSetup') && opts.setupMatch);
   const ok = await run(async () => {
     if (b) await book.saveMonthRow(state.data, month, b.row, f);
     else await book.addMonthBill(state.data, month, f);
-    await reloadYear();
-  }, { doneMsg: 'Saved' });
+    if (alsoSetup) {
+      const s = opts.setupMatch;
+      await book.saveSetupBill(state.data, s.row, {
+        bill: f.bill,
+        category: f.category,
+        dueDay: f.due,
+        defaultAmount: f.amount,
+        account: s.account,
+        url: f.url,
+        active: s.active,
+        notes: s.notes,
+      });
+      await reloadSetup();
+    }
+    await reloadMonth(month);
+  }, { doneMsg: alsoSetup ? 'Saved (month & Setup)' : 'Saved' });
   if (ok) {
     closeDialog();
     render();
@@ -594,7 +712,7 @@ async function removeMonthBill(month, b) {
   if (!confirm(`Remove “${b.bill}” from ${month.title}? Setup and other months aren’t changed.`)) return;
   const ok = await run(async () => {
     await book.deleteMonthRow(state.data, month, b.row);
-    await reloadYear();
+    await reloadMonth(month);
   }, { doneMsg: 'Removed' });
   if (ok) {
     closeDialog();
@@ -623,7 +741,7 @@ function openSetupBill(row) {
         ${field('Roll into new months', selectHtml('active', [['Yes', 'Yes, monthly'], ['AutoPay', 'AutoPay'], ['No', 'No, skip']], v.active))}
       </div>
       ${field('Account', `<input name="account" value="${esc(v.account)}" />`)}
-      ${field('Website', `<input name="url" type="url" inputmode="url" placeholder="https://" value="${esc(v.url)}" />`)}
+      ${field('Website', `<input name="url" type="url" inputmode="url" placeholder="https://" value="${esc(v.url)}" />${isWebUrl(v.url) ? `<a class="open-site" href="${esc(v.url)}" target="_blank" rel="noopener">Open website ↗</a>` : ''}`)}
       ${field('Notes', loginNotesField(v.notes))}
       <p class="error" id="dlg-error" hidden></p>
       <div class="actions">
@@ -662,7 +780,7 @@ async function saveSetup(b, fd) {
   const ok = await run(async () => {
     if (b) await book.saveSetupBill(state.data, b.row, f);
     else await book.addSetupBill(state.data, f);
-    await reloadYear();
+    await reloadSetup();
   }, { doneMsg: 'Saved' });
   if (ok) {
     closeDialog();
@@ -796,6 +914,61 @@ function wire() {
     return undefined;
   });
 
+  view.addEventListener('input', (e) => {
+    const input = e.target.closest('input[data-filter]');
+    if (!input) return;
+    const q = input.value.trim().toLowerCase();
+    const kind = input.dataset.filter;
+    if (kind === 'bills') {
+      view.querySelectorAll('.cat-group').forEach((grp) => {
+        let visible = 0;
+        grp.querySelectorAll('[data-search]').forEach((row) => {
+          const show = !q || row.dataset.search.includes(q);
+          row.hidden = !show;
+          if (show) visible += 1;
+        });
+        grp.hidden = visible === 0;
+      });
+    } else if (kind === 'year') {
+      view.querySelectorAll('.table.grid tbody tr[data-search]').forEach((row) => {
+        row.hidden = Boolean(q && !row.dataset.search.includes(q));
+      });
+    }
+  });
+
+  view.addEventListener('change', (e) => {
+    const sel = e.target.closest('select[data-yoy]');
+    if (!sel) return;
+    const yr = sel.value ? Number(sel.value) : null;
+    state.compareYear = yr;
+    if (!yr) return render();
+    if (state.cache.has(yr)) return render();
+    render();
+    const entry = state.years.find((y) => y.year === yr);
+    if (!entry) return undefined;
+    return run(async () => {
+      const loaded = await book.loadBook(entry.id, entry.year, { readOnly: !!entry.readOnly });
+      state.cache.set(yr, { data: loaded, loadedAt: Date.now() });
+      render();
+    });
+  });
+
+  // Left/right swipe between months on Home (phones/tablets).
+  let touchStart = null;
+  view.addEventListener('touchstart', (e) => {
+    if (state.tab !== 'home' || dlg.open || e.touches.length !== 1) return;
+    touchStart = { x: e.touches[0].clientX, y: e.touches[0].clientY };
+  }, { passive: true });
+  view.addEventListener('touchend', (e) => {
+    if (!touchStart || state.tab !== 'home' || dlg.open || e.changedTouches.length !== 1) return;
+    const dx = e.changedTouches[0].clientX - touchStart.x;
+    const dy = e.changedTouches[0].clientY - touchStart.y;
+    touchStart = null;
+    if (Math.abs(dx) > 65 && Math.abs(dx) > Math.abs(dy) * 1.6) {
+      shiftMonth(dx < 0 ? 1 : -1);
+    }
+  }, { passive: true });
+
   tabbar.addEventListener('click', (e) => {
     const btn = e.target.closest('button[data-tab]');
     if (!btn) return;
@@ -806,6 +979,13 @@ function wire() {
 
   yearSelect.addEventListener('change', () => {
     run(() => openYear(Number(yearSelect.value)));
+  });
+
+  refreshBtn.addEventListener('click', () => {
+    run(async () => {
+      await reloadYear();
+      render();
+    }, { doneMsg: 'Refreshed' });
   });
 
   dlg.addEventListener('click', (e) => {

@@ -259,6 +259,16 @@ export function groupBills(bills) {
   };
 }
 
+// Returns 'overdue', 'soon' (within 5 days), or null for an unpaid bill in the current month.
+export function dueUrgency(bill, year, monthIdx, now = new Date()) {
+  if (!bill || !bill.due || DONE_STATUSES.includes(bill.status)) return null;
+  if (year !== now.getFullYear() || monthIdx !== now.getMonth()) return null;
+  const diff = bill.due - now.getDate();
+  if (diff < 0) return 'overdue';
+  if (diff <= 5) return 'soon';
+  return null;
+}
+
 // ---------- roll-forward (mirrors the Create New Month Apps Script) ----------
 
 // Yes -> added with "–", AutoPay -> added with "⟳ AutoPay", No -> skipped.

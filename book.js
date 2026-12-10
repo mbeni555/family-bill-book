@@ -105,6 +105,117 @@ export async function loadBook(id, year, { readOnly = false } = {}) {
   return { id, title: info.title, year, readOnly: false, sheets: info.sheets, months, setup, income };
 }
 
+// Re-fetches a single month tab (used after editing/adding/removing a bill so we don't reload all 12 months).
+export async function reloadSingleMonth(bookId, monthMeta) {
+  const [values] = await api.batchGetValues(bookId, [`${q(monthMeta.title)}!B1:J200`], 'UNFORMATTED_VALUE');
+  const [links] = await api.batchGetValues(bookId, [`${q(monthMeta.title)}!H1:H200`], 'FORMULA');
+  return {
+    title: monthMeta.title,
+    sheetId: monthMeta.sheetId,
+    index: monthMeta.index,
+    year: monthMeta.year,
+    month: monthMeta.month,
+    ...m.parseMonth(values, links),
+  };
+}
+
+// Re-fetches only the Setup tab (used after editing/adding a Setup bill).
+export async function reloadSetupOnly(bookId, setupSheetId) {
+  const [rows] = await api.batchGetValues(bookId, [`${q('Setup')}!B1:I200`], 'UNFORMATTED_VALUE');
+  return { sheetId: setupSheetId, ...m.parseSetup(rows) };
+}
+
+// Fast startup: loads only the target month + Setup first so Home renders immediately,
+// and returns a loadRest() function to fill in the remaining months + Income in the background.
+export async function loadBookFast(id, year, targetMonthIdx, { readOnly = false } = {}) {
+  const info = await api.getBook(id);
+  if (readOnly) {
+    const data = await loadBook(id, year, { readOnly: true });
+    return { data, loadRest: null };
+  }
+  const byTitle = new Map(info.sheets.map((s) => [s.title, s]));
+  const monthSheets = info.sheets
+    .filter((s) => {
+      const p = m.parseMonthTitle(s.title);
+      return p && p.year === year;
+    })
+    .sort((a, b) => m.parseMonthTitle(a.title).month - m.parseMonthTitle(b.title).month);
+  const setupSheet = byTitle.get('Setup');
+  const incomeSheet = byTitle.get('Income');
+
+  const pickSheet = monthSheets.find((s) => m.parseMonthTitle(s.title).month === targetMonthIdx)
+    || monthSheets[monthSheets.length - 1]
+    || null;
+  const otherSheets = monthSheets.filter((s) => s !== pickSheet);
+
+  const firstRanges = [];
+  if (pickSheet) firstRanges.push(`${q(pickSheet.title)}!B1:J200`);
+  if (setupSheet) firstRanges.push(`${q('Setup')}!B1:I200`);
+  const firstVals = await api.batchGetValues(id, firstRanges, 'UNFORMATTED_VALUE');
+  const firstLinks = pickSheet
+    ? await api.batchGetValues(id, [`${q(pickSheet.title)}!H1:H200`], 'FORMULA')
+    : [];
+
+  const months = [];
+  if (pickSheet) {
+    const p = m.parseMonthTitle(pickSheet.title);
+    months.push({
+      title: pickSheet.title,
+      sheetId: pickSheet.sheetId,
+      index: pickSheet.index,
+      year: p.year,
+      month: p.month,
+      ...m.parseMonth(firstVals[0], firstLinks[0]),
+    });
+  }
+  const setup = setupSheet
+    ? { sheetId: setupSheet.sheetId, ...m.parseSetup(firstVals[pickSheet ? 1 : 0]) }
+    : null;
+
+  // Placeholder metadata for the other months so month navigation knows they exist.
+  const data = {
+    id,
+    title: info.title,
+    year,
+    readOnly: false,
+    partial: otherSheets.length > 0 || !!incomeSheet,
+    sheets: info.sheets,
+    months,
+    setup,
+    income: null,
+  };
+
+  if (!data.partial) return { data, loadRest: null };
+
+  const loadRest = async () => {
+    const restRanges = otherSheets.map((s) => `${q(s.title)}!B1:J200`);
+    if (incomeSheet) restRanges.push(`${q('Income')}!B1:J60`);
+    const restVals = await api.batchGetValues(id, restRanges, 'UNFORMATTED_VALUE');
+    const restLinks = otherSheets.length
+      ? await api.batchGetValues(id, otherSheets.map((s) => `${q(s.title)}!H1:H200`), 'FORMULA')
+      : [];
+    const loaded = otherSheets.map((s, k) => {
+      const p = m.parseMonthTitle(s.title);
+      return {
+        title: s.title,
+        sheetId: s.sheetId,
+        index: s.index,
+        year: p.year,
+        month: p.month,
+        ...m.parseMonth(restVals[k], restLinks[k]),
+      };
+    });
+    const byMonth = new Map(data.months.map((x) => [x.month, x]));
+    loaded.forEach((x) => { if (!byMonth.has(x.month)) byMonth.set(x.month, x); });
+    data.months = [...byMonth.values()].sort((a, b) => a.month - b.month);
+    if (incomeSheet) data.income = m.parseIncome(restVals[otherSheets.length]);
+    data.partial = false;
+    return data;
+  };
+
+  return { data, loadRest };
+}
+
 // ---------- editing a month ----------
 
 // f: { due, bill, amount, paid, status, notes, url, category }

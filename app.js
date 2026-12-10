@@ -324,23 +324,27 @@ function stKey(status) {
   return STATUS_KEYS[status] || 'none';
 }
 
-function billSub(b) {
+function billSub(b, year, monthIdx) {
   const parts = [b.due ? `Due ${ordinal(b.due)}` : 'No due day'];
   if (b.paid != null && b.paid !== 0) parts.push(`Paid ${money(b.paid)}`);
-  return parts.map(esc).join(' · ');
+  const urg = m.dueUrgency(b, year, monthIdx);
+  const badge = urg === 'overdue'
+    ? '<span class="badge overdue">Overdue</span>'
+    : (urg === 'soon' ? '<span class="badge soon">Due soon</span>' : '');
+  return parts.map(esc).join(' · ') + badge;
 }
 
 function billList(items, readOnly = false) {
   return `<section class="card list">${items.map((b) => (readOnly
     ? `<div class="row static">
         <span class="dot" data-cat="${esc(b.category || 'Other')}"></span>
-        <span class="grow"><strong>${esc(b.bill)}</strong><small>${billSub(b)}</small></span>
+        <span class="grow"><strong>${esc(b.bill)}</strong><small>${billSub(b, state.year, state.monthIdx)}</small></span>
         <span class="amt">${b.amount ? money(b.amount) : '—'}</span>
         <span class="pill" data-st="${stKey(b.status)}">${esc(STATUS_LABELS[b.status] || 'To pay')}</span>
       </div>`
     : `<button class="row" data-act="edit-month-bill" data-row="${b.row}">
         <span class="dot" data-cat="${esc(b.category || 'Other')}"></span>
-        <span class="grow"><strong>${esc(b.bill)}</strong><small>${billSub(b)}</small></span>
+        <span class="grow"><strong>${esc(b.bill)}</strong><small>${billSub(b, state.year, state.monthIdx)}</small></span>
         <span class="amt">${b.amount ? money(b.amount) : '—'}</span>
         <span class="pill" data-st="${stKey(b.status)}">${esc(STATUS_LABELS[b.status] || 'To pay')}</span>
       </button>`)).join('')}</section>`;
@@ -422,7 +426,7 @@ function setupRow(b) {
     b.defaultAmount ? money(b.defaultAmount) : null,
   ].filter(Boolean).map(esc).join(' · ');
   return `
-    <button class="row" data-act="edit-setup" data-row="${b.row}">
+    <button class="row" data-act="edit-setup" data-row="${b.row}" data-search="${esc(b.bill.toLowerCase())} ${esc((b.category || '').toLowerCase())}">
       <span class="grow"><strong>${esc(b.bill)}</strong><small>${sub}</small></span>
       <span class="pill" data-active="${esc(b.active)}">${esc(activeLabel)}</span>
     </button>`;
@@ -434,6 +438,7 @@ function renderBills() {
     ? `${state.year} is an older archive book and doesn’t have a Setup tab.`
     : 'This book has no Setup tab.'));
   let html = '<h1>Bills</h1><p class="muted small">Your master list. Changes apply to months created from now on. Monthly and AutoPay bills roll into new months. Off bills don’t.</p>';
+  html += '<input type="search" class="search" data-filter="bills" placeholder="Filter bills by name or category…" aria-label="Filter bills" />';
   const logins = s.bills.filter((b) => m.looksLikeLogin(b.notes));
   if (logins.length) {
     html += card(`<div class="grow"><strong>Move logins out of this sheet</strong>
@@ -446,8 +451,8 @@ function renderBills() {
   });
   for (const [cat, items] of groups) {
     if (!items.length) continue;
-    html += `<h2><span class="dot" data-cat="${esc(cat)}"></span>${esc(cat)}</h2>
-      <section class="card list">${items.map(setupRow).join('')}</section>`;
+    html += `<div class="cat-group"><h2><span class="dot" data-cat="${esc(cat)}"></span>${esc(cat)}</h2>
+      <section class="card list">${items.map(setupRow).join('')}</section></div>`;
   }
   html += '<button class="btn secondary block" data-act="add-setup">+ Add a bill to Setup</button>';
   return setView(html);
@@ -523,8 +528,10 @@ function renderYear() {
   }));
   if (names.size) {
     const head = MONTH_NAMES.map((n) => `<th>${n}</th>`).join('');
-    const body = [...names.values()].map((r) => `<tr><td>${esc(r.name)}</td>${r.paid.map((v) => `<td>${v == null ? '' : v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>`).join('')}</tr>`).join('');
-    html += `<h2>Paid by bill</h2>${card(`<div class="scroll"><table class="table grid"><thead><tr><th>Bill</th>${head}</tr></thead><tbody>${body}</tbody></table></div>`, 'flush')}`;
+    const body = [...names.values()].map((r) => `<tr data-search="${esc(r.name.toLowerCase())}"><td>${esc(r.name)}</td>${r.paid.map((v) => `<td>${v == null ? '' : v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>`).join('')}</tr>`).join('');
+    html += `<h2>Paid by bill</h2>
+      <input type="search" class="search" data-filter="year" placeholder="Filter bills in table…" aria-label="Filter bills" />
+      ${card(`<div class="scroll"><table class="table grid"><thead><tr><th>Bill</th>${head}</tr></thead><tbody>${body}</tbody></table></div>`, 'flush')}`;
   }
   return setView(html);
 }
@@ -557,9 +564,15 @@ function openMonthBill(row) {
   if (!month) return;
   const b = row ? month.bills.find((x) => x.row === row) : null;
   const v = b || { due: null, bill: '', amount: null, paid: null, status: m.STATUS.NONE, notes: '', url: '', category: 'Other' };
+  const setupMatch = b && state.data.setup
+    ? state.data.setup.bills.find((s) => s.bill.toLowerCase() === b.bill.toLowerCase())
+    : null;
+  const siteLink = isWebUrl(v.url)
+    ? `<a class="open-site" href="${esc(v.url)}" target="_blank" rel="noopener">Open payment site ↗</a>`
+    : '';
   openDialog(`
     <h2>${b ? 'Edit bill' : 'Add a one-time bill'}</h2>
-    <p class="muted small">${esc(month.title)} only. Setup isn’t changed.</p>
+    <p class="muted small">${esc(month.title)} only.${setupMatch ? '' : ' Setup isn’t changed.'}</p>
     <form class="form">
       ${field('Bill', `<input name="bill" required value="${esc(v.bill)}" placeholder="e.g. Kidswalk Camp" />`)}
       <div class="two">
@@ -572,7 +585,8 @@ function openMonthBill(row) {
       </div>
       ${field('Status', selectHtml('status', m.STATUS_LIST, v.status))}
       ${field('Notes', loginNotesField(v.notes))}
-      ${field('Payment website', `<input name="url" type="url" inputmode="url" placeholder="https://" value="${esc(v.url)}" />`)}
+      ${field('Payment website', `<input name="url" type="url" inputmode="url" placeholder="https://" value="${esc(v.url)}" />${siteLink}`)}
+      ${setupMatch ? '<label class="check"><input type="checkbox" name="updateSetup" /><span>Also update due day, amount, category &amp; website in Setup</span></label>' : ''}
       <p class="error" id="dlg-error" hidden></p>
       <div class="actions">
         ${b && b.amount ? '<button type="button" class="btn secondary" data-dlg="payFull">Mark paid in full</button>' : ''}
@@ -582,7 +596,7 @@ function openMonthBill(row) {
         <button type="submit" class="btn primary">Save</button>
       </div>
     </form>`, {
-    submit: (fd) => saveMonthBill(month, b, fd),
+    submit: (fd) => saveMonthBill(month, b, fd, { setupMatch }),
     payFull: () => saveMonthBill(month, b, null, { payFull: true }),
     remove: () => removeMonthBill(month, b),
   });
@@ -629,11 +643,26 @@ async function saveMonthBill(month, b, fd, opts = {}) {
   if (!f.bill) return setDlgError('Enter a bill name.');
   // Entering a payment marks the bill paid unless you chose another status.
   if ((f.paid ?? 0) > 0 && f.status === m.STATUS.NONE) f.status = m.STATUS.PAID;
+  const alsoSetup = Boolean(fd && fd.get('updateSetup') && opts.setupMatch);
   const ok = await run(async () => {
     if (b) await book.saveMonthRow(state.data, month, b.row, f);
     else await book.addMonthBill(state.data, month, f);
+    if (alsoSetup) {
+      const s = opts.setupMatch;
+      await book.saveSetupBill(state.data, s.row, {
+        bill: f.bill,
+        category: f.category,
+        dueDay: f.due,
+        defaultAmount: f.amount,
+        account: s.account,
+        url: f.url,
+        active: s.active,
+        notes: s.notes,
+      });
+      await reloadSetup();
+    }
     await reloadMonth(month);
-  }, { doneMsg: 'Saved' });
+  }, { doneMsg: alsoSetup ? 'Saved (month & Setup)' : 'Saved' });
   if (ok) {
     closeDialog();
     render();
@@ -674,7 +703,7 @@ function openSetupBill(row) {
         ${field('Roll into new months', selectHtml('active', [['Yes', 'Yes, monthly'], ['AutoPay', 'AutoPay'], ['No', 'No, skip']], v.active))}
       </div>
       ${field('Account', `<input name="account" value="${esc(v.account)}" />`)}
-      ${field('Website', `<input name="url" type="url" inputmode="url" placeholder="https://" value="${esc(v.url)}" />`)}
+      ${field('Website', `<input name="url" type="url" inputmode="url" placeholder="https://" value="${esc(v.url)}" />${isWebUrl(v.url) ? `<a class="open-site" href="${esc(v.url)}" target="_blank" rel="noopener">Open website ↗</a>` : ''}`)}
       ${field('Notes', loginNotesField(v.notes))}
       <p class="error" id="dlg-error" hidden></p>
       <div class="actions">
@@ -845,6 +874,28 @@ function wire() {
     }
     if (ACTIONS[act]) ACTIONS[act]();
     return undefined;
+  });
+
+  view.addEventListener('input', (e) => {
+    const input = e.target.closest('input[data-filter]');
+    if (!input) return;
+    const q = input.value.trim().toLowerCase();
+    const kind = input.dataset.filter;
+    if (kind === 'bills') {
+      view.querySelectorAll('.cat-group').forEach((grp) => {
+        let visible = 0;
+        grp.querySelectorAll('[data-search]').forEach((row) => {
+          const show = !q || row.dataset.search.includes(q);
+          row.hidden = !show;
+          if (show) visible += 1;
+        });
+        grp.hidden = visible === 0;
+      });
+    } else if (kind === 'year') {
+      view.querySelectorAll('.table.grid tbody tr[data-search]').forEach((row) => {
+        row.hidden = Boolean(q && !row.dataset.search.includes(q));
+      });
+    }
   });
 
   tabbar.addEventListener('click', (e) => {

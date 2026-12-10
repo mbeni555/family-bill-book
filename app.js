@@ -694,14 +694,17 @@ function renderAccount() {
       <span class="grow"><strong>${y.year} Bill Book${y.readOnly ? ' (archive)' : ''}</strong><small>Open in Google Sheets${y.readOnly ? '' : ' (your backup)'}</small></span>
       <span class="chev">›</span>
     </a>`).join('');
+  const deviceButtons = CONFIG.firstBookId
+    ? '<button class="btn secondary" data-act="sign-out">Sign out on this device</button>'
+    : `<div class="actions">
+        <button class="btn secondary" data-act="copy-setup-link">Copy device setup link</button>
+        <button class="btn ghost" data-act="switch-book">Switch bill book</button>
+        <button class="btn ghost" data-act="sign-out">Sign out</button>
+      </div>`;
   return setView(`
     <h1>Account</h1>
     ${card(`<p>Signed in as <strong>${esc(state.email)}</strong></p>
-      <div class="actions">
-        <button class="btn secondary" data-act="copy-setup-link">Copy device setup link</button>
-        ${CONFIG.firstBookId ? '' : '<button class="btn ghost" data-act="switch-book">Switch bill book</button>'}
-        <button class="btn ghost" data-act="sign-out">Sign out</button>
-      </div>`)}
+      ${deviceButtons}`)}
     <h2>Your bill books</h2>
     <section class="card list">${links}</section>
     <p class="muted small">Your Google Sheets are the backup. Everything entered in this app is saved there.</p>`);

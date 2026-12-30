@@ -193,3 +193,17 @@ test('a paid amount with no expected amount still counts', () => {
   assert.equal(s.remaining, 100);
   assert.equal(s.total, 2);
 });
+
+test('openNewestAvailable skips books this account cannot open', async () => {
+  const years = [{ year: 2025 }, { year: 2026 }, { year: 2027 }];
+  const fail = (status) => Object.assign(new Error('nope'), { status });
+  const opened = [];
+  const skipped = await m.openNewestAvailable(years, async (year) => {
+    if (year === 2027) throw fail(403);
+    opened.push(year);
+  });
+  assert.deepEqual(skipped, [2027]);
+  assert.deepEqual(opened, [2026]);
+  await assert.rejects(m.openNewestAvailable(years, async () => { throw fail(404); }), /nope/);
+  await assert.rejects(m.openNewestAvailable(years, async () => { throw fail(500); }), /nope/);
+});

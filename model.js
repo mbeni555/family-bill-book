@@ -111,6 +111,24 @@ export function looksLikeLogin(note) {
   return /password|passwd|\bpw\b|pass:|login:|\S+@\S+\s*\/\s*\S+/i.test(String(note || ''));
 }
 
+// Opens the newest year this account can reach. A book that is not shared (403) or is gone (404)
+// is skipped, so one bad book does not lock the person out of the others.
+export async function openNewestAvailable(years, open) {
+  const skipped = [];
+  let failure = null;
+  for (const { year } of [...years].sort((a, b) => b.year - a.year)) {
+    try {
+      await open(year);
+      return skipped;
+    } catch (e) {
+      if (e.status !== 403 && e.status !== 404) throw e;
+      failure = failure || e;
+      skipped.push(year);
+    }
+  }
+  throw failure || new Error('No bill books are listed.');
+}
+
 // ---------- Google Sheets serial dates (day 0 = Dec 30, 1899) ----------
 
 export function serialToDate(serial) {

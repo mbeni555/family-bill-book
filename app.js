@@ -116,7 +116,7 @@ function explain(e) {
     return 'Google sign-in is missing permission for your sheets. Sign in again and check every box.';
   }
   if (e instanceof api.ApiError && e.status === 403) {
-    return 'Google says this account can’t open that book. Check that it is shared with you.';
+    return `Google says this account can’t open that book. Check that it is shared with you. Google’s reason: ${e.message}`;
   }
   return (e && e.message) || 'Something went wrong. Try again.';
 }
@@ -289,7 +289,8 @@ function renderError(msg) {
   tabbar.hidden = true;
   yearSelect.hidden = true;
   refreshBtn.hidden = true;
-  setView(card(`<p class="error">${esc(msg)}</p><button class="btn secondary" data-act="retry">Try again</button>`));
+  setView(card(`<p class="error">${esc(msg)}</p><button class="btn secondary" data-act="retry">Try again</button>
+    ${state.email ? `<p class="muted small">Signed in as ${esc(state.email)}</p><button class="btn ghost" data-act="sign-out">Sign out</button>` : ''}`));
 }
 
 function renderConnectBook(note = '') {

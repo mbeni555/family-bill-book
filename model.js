@@ -11,7 +11,9 @@ export const STATUS = {
   AUTOPAY: '⟳ AutoPay',
 };
 export const STATUS_LIST = [STATUS.NONE, STATUS.PENDING, STATUS.PAID, STATUS.PAID_OFF, STATUS.AUTOPAY];
-export const DONE_STATUSES = [STATUS.PAID, STATUS.PAID_OFF, STATUS.AUTOPAY];
+// AutoPay is deliberately not "done": it stays under To pay until someone confirms it was paid.
+export const DONE_STATUSES = [STATUS.PAID, STATUS.PAID_OFF];
+export const TO_PAY_STATUSES = [STATUS.NONE, STATUS.AUTOPAY];
 
 export const CATEGORIES = [
   'Housing', 'Utilities', 'Insurance/Auto', 'Credit Cards', 'Loans', 'Family', 'Subscriptions', 'Giving', 'Other',
@@ -281,14 +283,19 @@ export function parseIncome(rows = []) {
 
 // ---------- monthly totals and grouping ----------
 
+// What a bill counts for: the expected amount, or what was paid when no expected amount was entered.
+export function billAmount(bill) {
+  return bill.amount || bill.paid || 0;
+}
+
 // Mirrors the sheet's own header: Expected/Paid/Remaining, and "X/Y bills handled"
 // where Y counts bills with an amount.
 export function summarize(bills) {
-  const expected = round2(bills.reduce((s, b) => s + (b.amount || 0), 0));
+  const expected = round2(bills.reduce((s, b) => s + billAmount(b), 0));
   const paid = round2(bills.reduce((s, b) => s + (b.paid || 0), 0));
   const remaining = round2(Math.max(expected - paid, 0));
   const doneAll = bills.filter((b) => DONE_STATUSES.includes(b.status)).length;
-  const total = bills.filter((b) => (b.amount || 0) > 0).length;
+  const total = bills.filter((b) => billAmount(b) > 0).length;
   const done = Math.min(doneAll, total);
   const pct = expected > 0 ? Math.round((paid / expected) * 100) : null;
   return { expected, paid, remaining, pct, done, total };
@@ -297,7 +304,7 @@ export function summarize(bills) {
 export function groupBills(bills) {
   const sorted = [...bills].sort((a, b) => (a.due ?? 999) - (b.due ?? 999) || a.bill.localeCompare(b.bill));
   return {
-    toPay: sorted.filter((b) => b.status === STATUS.NONE),
+    toPay: sorted.filter((b) => TO_PAY_STATUSES.includes(b.status)),
     pending: sorted.filter((b) => b.status === STATUS.PENDING),
     done: sorted.filter((b) => DONE_STATUSES.includes(b.status)),
   };

@@ -174,3 +174,22 @@ test('dueUrgency flags overdue and due-soon unpaid bills in current month only',
   assert.equal(m.dueUrgency({ due: 5, status: m.STATUS.PAID }, 2026, 11, now), null);
   assert.equal(m.dueUrgency({ due: 5, status: m.STATUS.NONE }, 2026, 10, now), null);
 });
+
+test('AutoPay bills stay under To pay until marked paid', () => {
+  const bills = [{ bill: 'Internet', due: 10, amount: 75, paid: null, status: m.STATUS.AUTOPAY }];
+  assert.equal(m.groupBills(bills).toPay.length, 1);
+  assert.equal(m.groupBills(bills).done.length, 0);
+  assert.equal(m.summarize(bills).done, 0);
+});
+
+test('a paid amount with no expected amount still counts', () => {
+  const bills = [
+    { bill: 'Water', due: 1, amount: null, paid: 40, status: m.STATUS.PENDING },
+    { bill: 'Power', due: 2, amount: 100, paid: null, status: m.STATUS.NONE },
+  ];
+  assert.equal(m.billAmount(bills[0]), 40);
+  const s = m.summarize(bills);
+  assert.equal(s.expected, 140);
+  assert.equal(s.remaining, 100);
+  assert.equal(s.total, 2);
+});

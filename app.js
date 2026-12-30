@@ -26,6 +26,7 @@ const state = {
   data: null,      // loaded workbook for that year
   cache: new Map(), // year -> { data, loadedAt }
   compareYear: null,
+  skippedYears: [], // newer years this account could not open at startup
   tab: 'home',
   monthIdx: null, // 0-11, the month shown on Home
   loadedAt: 0,
@@ -226,6 +227,7 @@ async function reloadSetup() {
 }
 
 async function openYear(year, { force = false, fast = false } = {}) {
+  const previous = { year: state.year, monthIdx: state.monthIdx };
   state.year = year;
   state.monthIdx = null;
   if (state.compareYear === year) state.compareYear = null;
@@ -236,7 +238,14 @@ async function openYear(year, { force = false, fast = false } = {}) {
     render();
     return;
   }
-  await reloadYear({ fast });
+  try {
+    await reloadYear({ fast });
+  } catch (e) {
+    // Stay on the year that was showing, so the screen and the data still match.
+    Object.assign(state, previous);
+    if (state.data) render();
+    throw e;
+  }
   render();
 }
 
@@ -375,13 +384,17 @@ async function startApp() {
   const firstId = resolveFirstBookId();
   if (!firstId) return renderConnectBook();
   state.firstBookId = firstId;
+  state.skippedYears = [];
+  state.year = null;
+  state.data = null;
   tabbar.hidden = true;
   setView('<p class="muted center">Opening your bill book…</p>');
   try {
     const index = await book.loadYearIndex(firstId, CONFIG.archiveBooks);
     state.years = index.years;
     state.shareEmails = index.shareEmails;
-    await openYear(state.years[state.years.length - 1].year, { fast: true });
+    state.skippedYears = await m.openNewestAvailable(state.years, (year) => openYear(year, { fast: true }));
+    if (state.skippedYears.length) render();
   } catch (e) {
     if (e instanceof auth.AuthError) return renderSignIn(e.message);
     return renderError(explain(e));
@@ -406,7 +419,7 @@ function signOut() {
   localStorage.removeItem(LS_BOOK_ID);
   state.cache.clear();
   Object.assign(state, {
-    email: null, firstBookId: null, shareEmails: [], years: [], year: null, data: null, monthIdx: null, tab: 'home',
+    email: null, firstBookId: null, shareEmails: [], years: [], year: null, data: null, monthIdx: null, tab: 'home', skippedYears: [],
   });
   renderSignIn('You are signed out on this device.');
 }
@@ -496,6 +509,11 @@ function renderHome() {
     </div>`;
 
   const ro = !!state.data.readOnly;
+  if (state.skippedYears.length) {
+    const list = state.skippedYears.join(', ');
+    html += card(`<div class="grow"><strong>Couldn’t open the ${esc(list)} Bill Book</strong>
+      <small>Ask whoever created it to share it with ${esc(state.email)} as Editor, then reload.</small></div>`, 'banner warn');
+  }
   if (ro) {
     html += card(`<div class="grow"><strong>${state.year} archive (read-only)</strong>
       <small>Older spreadsheet format. You can browse it here or open it in Google Sheets from Account.</small></div>`, 'banner');

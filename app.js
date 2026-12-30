@@ -112,6 +112,9 @@ function toast(msg, isError = false) {
 
 function explain(e) {
   if (e instanceof auth.AuthError) return e.message;
+  if (e instanceof api.ApiError && e.status === 403 && /insufficient.*scope/i.test(e.message)) {
+    return 'Google sign-in is missing permission for your sheets. Sign in again and check every box.';
+  }
   if (e instanceof api.ApiError && e.status === 403) {
     return 'Google says this account can’t open that book. Check that it is shared with you.';
   }
@@ -447,13 +450,13 @@ function billList(items, readOnly = false) {
     ? `<div class="row static">
         <span class="dot" data-cat="${esc(b.category || 'Other')}"></span>
         <span class="grow"><strong>${esc(b.bill)}</strong><small>${billSub(b, state.year, state.monthIdx)}</small></span>
-        <span class="amt">${b.amount ? money(b.amount) : '—'}</span>
+        <span class="amt">${m.billAmount(b) ? money(m.billAmount(b)) : '—'}</span>
         <span class="pill" data-st="${stKey(b.status)}">${esc(STATUS_LABELS[b.status] || 'To pay')}</span>
       </div>`
     : `<button class="row" data-act="edit-month-bill" data-row="${b.row}">
         <span class="dot" data-cat="${esc(b.category || 'Other')}"></span>
         <span class="grow"><strong>${esc(b.bill)}</strong><small>${billSub(b, state.year, state.monthIdx)}</small></span>
-        <span class="amt">${b.amount ? money(b.amount) : '—'}</span>
+        <span class="amt">${m.billAmount(b) ? money(m.billAmount(b)) : '—'}</span>
         <span class="pill" data-st="${stKey(b.status)}">${esc(STATUS_LABELS[b.status] || 'To pay')}</span>
       </button>`)).join('')}</section>`;
 }
@@ -801,9 +804,9 @@ async function saveMonthBill(month, b, fd, opts = {}) {
   }
   if (!f.bill) return setDlgError('Enter a bill name.');
   // Entering a payment on an unpaid bill marks it paid unless another status was chosen.
-  // If the user explicitly changed status back to "–" (To pay), respect that choice.
-  const wasUnpaid = !b || (b.status === m.STATUS.NONE && (b.paid ?? 0) === 0);
-  if ((f.paid ?? 0) > 0 && f.status === m.STATUS.NONE && wasUnpaid) f.status = m.STATUS.PAID;
+  // If the user explicitly changed status back to "–" (To pay) or AutoPay, respect that choice.
+  const wasUnpaid = !b || (m.TO_PAY_STATUSES.includes(b.status) && (b.paid ?? 0) === 0);
+  if ((f.paid ?? 0) > 0 && m.TO_PAY_STATUSES.includes(f.status) && wasUnpaid) f.status = m.STATUS.PAID;
   const alsoSetup = Boolean(fd && fd.get('updateSetup') && opts.setupMatch);
   const ok = await run(async () => {
     if (b) await book.saveMonthRow(state.data, month, b.row, f);
